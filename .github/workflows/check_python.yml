@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-name: Python Check
+name: Python Quality Gates
 
 on:
   pull_request:
@@ -28,157 +28,74 @@ concurrency:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
-  detect:
-    name: Python Changes Detection
-    runs-on: ubuntu-latest
+  detect-py-changes:
+    name: Detect Python Changes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
     outputs:
-      python_changed: ${{ steps.changes.outputs.python_changed }}
+      any_python: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.python == 'true' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 0   # paths-filter needs history to diff push events
 
-      - name: Check if Python files changed
-        id: changes
-        shell: bash
+      - name: Filter changed paths
+        if: github.event_name != 'workflow_dispatch'
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          token: ""   # use local git diff instead of the GitHub API
+          filters: |
+            python:
+              - '**/*.py'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - '.python-version'
+              - 'Makefile'
+              - '.github/actions/setup-python-env/**'
+              - '.github/workflows/check_python.yml'
+              - '.github/workflows/aquasec-scan.yml'
+
+  quality-gates:
+    name: Quality Gates
+    needs: detect-py-changes
+    if: needs.detect-py-changes.outputs.any_python == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and Python
+        uses: ./.github/actions/setup-python-env
+
+      # -k runs every gate even when one fails, so one run reports all violations.
+      - name: Quality gates
+        run: make -k py-qa
+
+  # Single required check: skipped gates pass only when no Python-related file changed.
+  ci-success:
+    name: CI Success
+    needs: [detect-py-changes, quality-gates]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 1
+    steps:
+      - name: Verify gate results
         env:
-          GH_TOKEN: ${{ github.token }}
+          CHANGES_RESULT: ${{ needs.detect-py-changes.result }}
+          GATES_RESULT: ${{ needs.quality-gates.result }}
+          ANY_PYTHON: ${{ needs.detect-py-changes.outputs.any_python }}
         run: |
-          set -euo pipefail
-          
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            CHANGED_FILES=$(gh api \
-              "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
-              --jq '.[].filename | select(endswith(".py") or . == "requirements.txt")')
-          else
-            CHANGED_FILES=$(git diff --name-only "${{ github.sha }}~1" "${{ github.sha }}" -- '*.py' 'requirements.txt')
-          fi
-
-          if [[ -n "$CHANGED_FILES" ]]; then
-            echo "python_changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "python_changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  pylint-analysis:
-    name: Pylint Static Code Analysis
-    needs: detect
-    if: needs.detect.outputs.python_changed == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.14'
-          cache: 'pip'
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Analyze code with Pylint
-        id: analyze-code
-        run: |
-          pylint_score=$(pylint $(git ls-files '*.py')| grep 'rated at' | awk '{print $7}' | cut -d'/' -f1)
-          printf 'PYLINT_SCORE=%s\n' "$pylint_score" >> "$GITHUB_ENV"
-
-      - name: Check Pylint score
-        run: |
-          if (( $(printf '%s < 9.0\n' "$PYLINT_SCORE" | bc -l) )); then
-            printf 'Failure: Pylint score is below 9.0 (project score: %s).\n' "$PYLINT_SCORE"
+          expected=skipped
+          if [ "$ANY_PYTHON" = "true" ]; then expected=success; fi
+          if [ "$CHANGES_RESULT" != "success" ] || [ "$GATES_RESULT" != "$expected" ]; then
+            echo "::error::changes=$CHANGES_RESULT, quality-gates=$GATES_RESULT (expected $expected)"
             exit 1
-          else
-            printf 'Success: Pylint score is above 9.0 (project score: %s).\n' "$PYLINT_SCORE"
           fi
-
-  black-check:
-    name: Black Format Check
-    needs: detect
-    if: needs.detect.outputs.python_changed == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.14'
-          cache: 'pip'
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Check code format with Black
-        id: check-format
-        run: black --check $(git ls-files '*.py')
-
-  mypy-check:
-    name: Mypy Type Check
-    needs: detect
-    if: needs.detect.outputs.python_changed == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.14'
-          cache: 'pip'
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Check types with Mypy
-        id: check-types
-        run: mypy .
-
-  unit-tests:
-    name: Pytest Unit Tests with Coverage
-    needs: detect
-    if: needs.detect.outputs.python_changed == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.14'
-          cache: 'pip'
-
-      - name: Install Python dependencies
-        run: pip install -r requirements.txt
-
-      - name: Check code coverage with Pytest
-        run: pytest --cov=src -v --cov-fail-under=80
-
-  noop:
-    name: No Operation
-    needs: detect
-    if: needs.detect.outputs.python_changed != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "No changes in the *.py files - passing."

@@ -24,6 +24,7 @@ rendering logic.
 
 from .models import SEVERITY_ORDER, SyncStats
 
+
 _SEVERITY_DISPLAY_ORDER = sorted(SEVERITY_ORDER, key=lambda severity: SEVERITY_ORDER[severity], reverse=True)
 
 

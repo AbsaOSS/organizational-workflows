@@ -1,0 +1,40 @@
+name: Setup Python Environment
+description: Install pinned uv and Python, then synchronize the locked project environment.
+
+inputs:
+  project-directory:
+    description: Project path relative to the caller workspace.
+    default: "."
+  install-dev:
+    description: Whether to install development dependencies (true or false).
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        version: "0.13.9"
+        require-checksums: "true"
+        working-directory: ${{ inputs.project-directory }}
+        enable-cache: true
+        cache-dependency-glob: "uv.lock"
+
+    - name: Install Python
+      shell: bash
+      working-directory: ${{ inputs.project-directory }}
+      run: uv python install
+
+    - name: Synchronize dependencies
+      shell: bash
+      working-directory: ${{ inputs.project-directory }}
+      env:
+        INSTALL_DEV: ${{ inputs.install-dev }}
+      run: |
+        set -euo pipefail
+        case "$INSTALL_DEV" in
+          true) uv sync --frozen ;;
+          false) uv sync --frozen --no-dev ;;
+          *) echo "::error::install-dev must be true or false"; exit 1 ;;
+        esac

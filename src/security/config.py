@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 from security.constants import LOGGING_PREFIX, MIN_SEVERITY_DEFAULT, VALID_SEVERITIES
 
+
 logger = logging.getLogger(__name__)
 
 
@@ -49,7 +50,7 @@ class SecurityConfig:
     github_actions: bool = False
 
     @classmethod
-    def load(cls, args: argparse.Namespace) -> "SecurityConfig":
+    def load(cls, args: argparse.Namespace) -> SecurityConfig:
         """Load config from CLI args and environment variables."""
         project_number_raw = args.project_number or os.environ.get("PROJECT_NUMBER", "")
         project_number: int | None = None
@@ -57,7 +58,7 @@ class SecurityConfig:
         if project_number_raw:
             try:
                 project_number = int(project_number_raw)
-            except (ValueError, TypeError):  # fmt: skip
+            except ValueError, TypeError:
                 project_number = None
 
         raw_min_severity = args.min_severity or os.environ.get("MIN_SEVERITY", "")

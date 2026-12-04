@@ -12,7 +12,7 @@
 
 Install Python 3.14, Make, and
 <a href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noopener noreferrer">uv</a>
-**0.13.10** (pinned in `pyproject.toml`; `.python-version` selects Python).
+**0.13.9** (pinned in `pyproject.toml`; `.python-version` selects Python).
 
 ```bash
 make install   # sync .venv from uv.lock, including dev tools

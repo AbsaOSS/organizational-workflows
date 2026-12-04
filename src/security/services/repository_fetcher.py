@@ -26,6 +26,7 @@ import requests
 
 from security.constants import AQUA_REPOSITORIES_URL, FETCH_SLEEP_SECONDS, HTTP_TIMEOUT, LOGGING_PREFIX
 
+
 logger = logging.getLogger(__name__)
 
 
@@ -35,7 +36,8 @@ class RepositoryFetcher:
     def __init__(self, bearer_token: str) -> None:
         self.bearer_token = bearer_token
 
-    def fetch_repository_id(self, repo: str) -> str:
+    # TODO: Reduce cyclomatic complexity (C901) by decomposing this method in a follow-up task.
+    def fetch_repository_id(self, repo: str) -> str:  # noqa: C901
         """Fetch one distinct AquaSec repository UUID for a GitHub owner/repo.
 
         Args:

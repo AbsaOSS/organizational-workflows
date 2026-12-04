@@ -20,11 +20,11 @@ import logging
 
 from core.github.issues import gh_issue_list_by_label
 from core.priority import parse_severity_priority_map
-
 from security.alerts.models import Alert
+from security.config import SecurityConfig
 from security.constants import LABEL_TYPE_AQUASEC, LOGGING_PREFIX, MIN_SEVERITY_DEFAULT
 from security.issues.sync import SyncResult, sync_alerts_and_issues
-from security.config import SecurityConfig
+
 
 logger = logging.getLogger(__name__)
 

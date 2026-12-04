@@ -21,10 +21,8 @@ from typing import Any
 
 from core.helpers import iso_date, normalize_bullet_list, sanitize_markdown
 from core.rendering import render_markdown_template, strip_na_sections
-
-from security.constants import NOT_AVAILABLE, SECMETA_TYPE_PARENT, SECURITY_FINDING_DEFAULT, GITHUB_BASE_URL
-
 from security.alerts.models import Alert, split_aquasec_fingerprint
+from security.constants import GITHUB_BASE_URL, NOT_AVAILABLE, SECMETA_TYPE_PARENT, SECURITY_FINDING_DEFAULT
 from security.issues.secmeta import render_secmeta
 from security.issues.templates import CHILD_BODY_TEMPLATE, PARENT_BODY_TEMPLATE
 

@@ -14,8 +14,9 @@
 # limitations under the License.
 #
 
-"""GitHub Projects V2 GraphQL operations – project field metadata lookup,
-add/update items, field value read/write, the legacy single-issue wrapper,
+"""GitHub Projects V2 GraphQL operations.
+
+Project field metadata lookup, add/update items, field value read/write, the legacy single-issue wrapper,
 and the bulk :class:`ProjectPrioritySync` class (prefetch -> enqueue -> flush).
 """
 
@@ -25,8 +26,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from security.constants import DRY_RUN_PREFIX
-from .client import run_gh
+
 from ..priority import resolve_priority
+from .client import run_gh
+
+
+logger = logging.getLogger(__name__)
+
 
 # ---------------------------------------------------------------------------
 # Data structures
@@ -57,12 +63,12 @@ def _run_graphql(query: str, variables: dict[str, Any] | None = None) -> dict[st
         args += ["-F", f"{k}={v}"]
     res = run_gh(args)
     if res.returncode != 0:
-        logging.warning("GraphQL call failed: %s", res.stderr.strip())
+        logger.warning("GraphQL call failed: %s", res.stderr.strip())
         return None
     try:
         return json.loads(res.stdout)
     except json.JSONDecodeError:
-        logging.warning("Could not parse GraphQL response: %r", res.stdout)
+        logger.warning("Could not parse GraphQL response: %r", res.stdout)
         return None
 
 
@@ -97,16 +103,16 @@ def gh_project_get_priority_field(
       }
     }
     """
-    logging.debug("Querying ProjectV2 #%d in org '%s'", project_number, org)
+    logger.debug("Querying ProjectV2 #%d in org '%s'", project_number, org)
     data = _run_graphql(query, {"org": org, "num": project_number})
     if data is None:
-        logging.warning("GraphQL query for project #%d in org '%s' failed", project_number, org)
+        logger.warning("GraphQL query for project #%d in org '%s' failed", project_number, org)
         _project_priority_cache[cache_key] = None
         return None
 
     project = (data.get("data") or {}).get("organization", {}).get("projectV2")
     if project is None:
-        logging.warning(
+        logger.warning(
             "Project #%d not found in org '%s'. Verify the project exists, is a V2 project (not classic).",
             project_number,
             org,
@@ -126,7 +132,7 @@ def gh_project_get_priority_field(
                 options=options,
             )
             _project_priority_cache[cache_key] = result
-            logging.debug(
+            logger.debug(
                 "Project #%d: field '%s' id=%s options=%s",
                 project_number,
                 field_name,
@@ -135,7 +141,7 @@ def gh_project_get_priority_field(
             )
             return result
 
-    logging.warning("No single-select field named '%s' in project #%d", field_name, project_number)
+    logger.warning("No single-select field named '%s' in project #%d", field_name, project_number)
     _project_priority_cache[cache_key] = None
     return None
 
@@ -170,8 +176,7 @@ class ProjectPrioritySync:
         pf: ProjectPriorityField,
         *,
         dry_run: bool = False,
-    ):
-        """Initialise with project metadata and prefetch existing items."""
+    ) -> None:
         self.org = org
         self.project_number = project_number
         self.pf = pf
@@ -230,7 +235,7 @@ class ProjectPrioritySync:
                 variables["cursor"] = cursor
             data = _run_graphql(query, variables)
             if data is None:
-                logging.warning("Failed to prefetch project items – falling back to per-issue calls")
+                logger.warning("Failed to prefetch project items – falling back to per-issue calls")
                 break
 
             items_data = ((data.get("data") or {}).get("node") or {}).get("items", {})
@@ -255,7 +260,7 @@ class ProjectPrioritySync:
             else:
                 break
 
-        logging.debug("Prefetched %d project items from project #%d", total, self.project_number)
+        logger.debug("Prefetched %d project items from project #%d", total, self.project_number)
 
     # ------------------------------------------------------------------
     # Enqueue
@@ -271,15 +276,13 @@ class ProjectPrioritySync:
         """Resolve severity -> priority and queue an update if needed."""
         priority_value = resolve_priority(severity, severity_priority_map)
         if not priority_value:
-            logging.debug("No priority mapping for severity=%r \u2013 skipping project field", severity)
+            logger.debug("No priority mapping for severity=%r \u2013 skipping project field", severity)
             return
 
         option_id = self.pf.options.get(priority_value.lower())
         if option_id is None:
-            logging.warning(
-                "Priority value %r (from severity=%r) "
-                "does not match any option in project #%d. "
-                "Available options: %s",
+            logger.warning(
+                "Priority value %r (from severity=%r) does not match any option in project #%d. Available options: %s",
                 priority_value,
                 severity,
                 self.project_number,
@@ -288,7 +291,7 @@ class ProjectPrioritySync:
             return
 
         if self.dry_run:
-            logging.info(
+            logger.info(
                 "%sWould set Priority=%s on issue #%d in project %d",
                 DRY_RUN_PREFIX,
                 priority_value,
@@ -402,11 +405,11 @@ class ProjectPrioritySync:
         to_update: list[_PriorityUpdate] = []
         for p in self._pending:
             if not p.item_id:
-                logging.warning("Could not resolve project item for issue #%d \u2013 skipping priority", p.issue_number)
+                logger.warning("Could not resolve project item for issue #%d \u2013 skipping priority", p.issue_number)
                 continue
             current = self._item_current_option.get(p.item_id, "")
             if current == p.desired_option_id:
-                logging.debug(
+                logger.debug(
                     "Priority already %r on issue #%d in project #%d – skipping update",
                     p.priority_label,
                     p.issue_number,
@@ -416,10 +419,10 @@ class ProjectPrioritySync:
             to_update.append(p)
 
         if not to_update:
-            logging.debug("No priority updates needed \u2013 all values are current")
+            logger.debug("No priority updates needed \u2013 all values are current")
             return
 
-        logging.debug("Updating priority on %d issue(s) in project #%d", len(to_update), self.project_number)
+        logger.debug("Updating priority on %d issue(s) in project #%d", len(to_update), self.project_number)
 
         for i in range(0, len(to_update), _BULK_MUTATION_SIZE):
             batch = to_update[i : i + _BULK_MUTATION_SIZE]
@@ -443,16 +446,16 @@ class ProjectPrioritySync:
             query = f"mutation({', '.join(var_defs)}) {{\n" + "\n".join(parts) + "\n}"
             data = _run_graphql(query, variables)
             if data is None:
-                logging.warning("Batch priority update failed for issues %s", [p.issue_number for p in batch])
+                logger.warning("Batch priority update failed for issues %s", [p.issue_number for p in batch])
                 continue
             for idx, p in enumerate(batch):
                 result = (data.get("data") or {}).get(f"u{idx}")
                 if result:
-                    logging.info(
+                    logger.info(
                         "Set Priority=%r on issue #%d in project #%d",
                         p.priority_label,
                         p.issue_number,
                         self.project_number,
                     )
                 else:
-                    logging.warning("Failed to set Priority=%r on issue #%d", p.priority_label, p.issue_number)
+                    logger.warning("Failed to set Priority=%r on issue #%d", p.priority_label, p.issue_number)

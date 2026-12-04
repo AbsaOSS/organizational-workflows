@@ -36,6 +36,7 @@ The entry point is `src/security/main.py`. It runs the full pipeline: authentica
 ### Prerequisites
 
 - Python 3.14 (current required runtime)
+- uv 0.13.10 (pinned in the root `pyproject.toml`)
 - Install and authenticate GitHub CLI: `gh auth login`
 - Required labels are created automatically if missing; the token needs `issues: write`
 - AquaSec required credentials available as environment variables: `AQUA_KEY`, `AQUA_SECRET`
@@ -45,30 +46,28 @@ The entry point is `src/security/main.py`. It runs the full pipeline: authentica
 **Set Up Python Environment**
 
 ```shell
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+uv sync --locked --no-dev
 ```
 
 **Dry-run** (no changes are made, actions are logged):
 
 ```bash
 AQUA_KEY=... AQUA_SECRET=... \
-PYTHONPATH=src python3 src/security/main.py --repo <owner/repo> --dry-run
+PYTHONPATH=src uv run --locked --no-dev python src/security/main.py --repo <owner/repo> --dry-run
 ```
 
 **Live run** (creates/updates real GitHub Issues):
 
 ```bash
 AQUA_KEY=... AQUA_SECRET=... \
-PYTHONPATH=src python3 src/security/main.py --repo <owner/repo>
+PYTHONPATH=src uv run --locked --no-dev python src/security/main.py --repo <owner/repo>
 ```
 
 **With verbose logging:**
 
 ```bash
 AQUA_KEY=... AQUA_SECRET=... \
-PYTHONPATH=src python3 src/security/main.py --repo <owner/repo> --dry-run --verbose
+PYTHONPATH=src uv run --locked --no-dev python src/security/main.py --repo <owner/repo> --dry-run --verbose
 ```
 
 ### CLI Flags

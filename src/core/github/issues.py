@@ -14,8 +14,9 @@
 # limitations under the License.
 #
 
-"""GitHub Issues REST / CLI operations – all CRUD operations on issues
-via the ``gh`` CLI: create, edit state/body, comment, add labels,
+"""GitHub Issues REST / CLI operations.
+
+All CRUD operations via the ``gh`` CLI: create, edit state/body, comment, add labels,
 sub-issue linking, list-by-label, and node-id lookup.
 """
 
@@ -25,8 +26,12 @@ import re
 import subprocess
 import time
 
-from .client import run_gh
 from ..models import Issue
+from .client import run_gh
+
+
+logger = logging.getLogger(__name__)
+
 
 _NOT_FOUND_MARKERS = (
     "HTTP 404",
@@ -57,7 +62,7 @@ def _gh_with_retry(args: list[str], *, retries: int = 3, backoff_base: float = 2
         if res.returncode == 0 or not _is_not_found_error(res):
             break
         wait = backoff_base**attempt
-        logging.debug(
+        logger.debug(
             "gh 404 on attempt %d/%d, retrying in %.0fs (cmd=%s)",
             attempt,
             retries,
@@ -76,12 +81,12 @@ def gh_issue_get_rest_id(repo: str, number: int) -> int | None:
     """
     res = _gh_with_retry(["api", f"repos/{repo}/issues/{number}", "--jq", ".id"])
     if res.returncode != 0:
-        logging.warning("Failed to fetch REST issue id for #%d%s: %s", number, _not_found_hint(res), res.stderr)
+        logger.warning("Failed to fetch REST issue id for #%d%s: %s", number, _not_found_hint(res), res.stderr)
         return None
     try:
         return int((res.stdout or "").strip())
     except ValueError:
-        logging.warning("Failed to parse REST issue id for #%d: %r", number, res.stdout)
+        logger.warning("Failed to parse REST issue id for #%d: %r", number, res.stdout)
         return None
 
 
@@ -99,7 +104,7 @@ def gh_issue_add_sub_issue(repo: str, parent_number: int, sub_issue_id: int) -> 
     )
 
     if res.returncode != 0:
-        logging.error(
+        logger.error(
             "Failed to add sub-issue link parent=#%d sub_issue_id=%d%s: %s",
             parent_number,
             sub_issue_id,
@@ -137,13 +142,13 @@ def gh_issue_get_sub_issue_numbers(repo: str, parent_number: int) -> set[int]:
         ]
     )
     if res.returncode != 0:
-        logging.error("Failed to list sub-issues for parent #%d%s: %s", parent_number, _not_found_hint(res), res.stderr)
+        logger.error("Failed to list sub-issues for parent #%d%s: %s", parent_number, _not_found_hint(res), res.stderr)
         return set()
     try:
         numbers = json.loads((res.stdout or "").strip() or "[]")
         return {int(n) for n in numbers}
-    except (json.JSONDecodeError, ValueError): # fmt: skip
-        logging.error("Failed to parse sub-issues for parent #%d: %r", parent_number, res.stdout)
+    except json.JSONDecodeError, ValueError:
+        logger.error("Failed to parse sub-issues for parent #%d: %r", parent_number, res.stdout)
         return set()
 
 
@@ -170,7 +175,6 @@ def gh_issue_list_by_label(repo: str, label: str) -> dict[int, Issue]:
         RuntimeError: If the listing fails or returns malformed output, so that
             callers never mistake an incomplete load for "no existing issues".
     """
-
     if not label:
         return {}
 
@@ -198,9 +202,7 @@ def gh_issue_list_by_label(repo: str, label: str) -> dict[int, Issue]:
 
     items: list[dict] = []
     try:
-        for line in (res.stdout or "").splitlines():
-            if line.strip():
-                items.append(json.loads(line))
+        items.extend(json.loads(line) for line in (res.stdout or "").splitlines() if line.strip())
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"Invalid issue list response for label {label!r} in {repo}: {exc}") from exc
 
@@ -208,7 +210,7 @@ def gh_issue_list_by_label(repo: str, label: str) -> dict[int, Issue]:
     for obj in items:
         try:
             number = int(obj.get("number", ""))
-        except (TypeError, ValueError): # fmt: skip
+        except TypeError, ValueError:
             continue
         label_nodes = (obj.get("labels") or {}).get("nodes") or []
         label_names = [str(lbl.get("name", "")) for lbl in label_nodes if isinstance(lbl, dict)]
@@ -220,7 +222,7 @@ def gh_issue_list_by_label(repo: str, label: str) -> dict[int, Issue]:
             labels=label_names,
         )
 
-    logging.debug("Fetched %d issues with label %r from repository %s", len(issues), label, repo)
+    logger.debug("Fetched %d issues with label %r from repository %s", len(issues), label, repo)
     return issues
 
 
@@ -237,7 +239,7 @@ def gh_issue_edit_state(repo: str, number: int, state: str) -> bool:
 
     stderr = (res.stderr or "") + (res.stdout or "")
     if "unknown flag: --state" not in stderr:
-        logging.error("Failed to edit state for #%d%s: %s", number, _not_found_hint(res), res.stderr)
+        logger.error("Failed to edit state for #%d%s: %s", number, _not_found_hint(res), res.stderr)
         return False
 
     # Fallback for older gh versions that don't support `issue edit --state`.
@@ -251,7 +253,7 @@ def gh_issue_edit_state(repo: str, number: int, state: str) -> bool:
     # Last resort: REST API.
     res3 = run_gh(["api", "--method", "PATCH", f"repos/{repo}/issues/{number}", "-f", f"state={desired}"])
     if res3.returncode != 0:
-        logging.error(
+        logger.error(
             "Failed to edit state for #%d%s: %s",
             number,
             _not_found_hint(res3),
@@ -266,7 +268,7 @@ def gh_issue_edit_title(repo: str, number: int, title: str) -> bool:
     res = run_gh(["issue", "edit", str(number), "--repo", repo, "--title", title])
 
     if res.returncode != 0:
-        logging.error("Failed to edit title for #%d%s: %s", number, _not_found_hint(res), res.stderr)
+        logger.error("Failed to edit title for #%d%s: %s", number, _not_found_hint(res), res.stderr)
         return False
 
     return True
@@ -277,7 +279,7 @@ def gh_issue_edit_body(repo: str, number: int, body: str) -> bool:
     res = run_gh(["issue", "edit", str(number), "--repo", repo, "--body", body])
 
     if res.returncode != 0:
-        logging.error("Failed to edit body for #%d%s: %s", number, _not_found_hint(res), res.stderr)
+        logger.error("Failed to edit body for #%d%s: %s", number, _not_found_hint(res), res.stderr)
         return False
 
     return True
@@ -296,7 +298,7 @@ def gh_label_create(repo: str, name: str, *, color: str = "", description: str =
 
     res = run_gh(args)
     if res.returncode != 0:
-        logging.warning("Failed to create label %r in %s: %s", name, repo, res.stderr)
+        logger.warning("Failed to create label %r in %s: %s", name, repo, res.stderr)
         return False
 
     return True
@@ -310,7 +312,7 @@ def gh_issue_comment(repo: str, number: int, body: str) -> bool:
     res = _gh_with_retry(["issue", "comment", str(number), "--repo", repo, "--body", body])
 
     if res.returncode != 0:
-        logging.error("Failed to comment on #%d%s: %s", number, _not_found_hint(res), res.stderr)
+        logger.error("Failed to comment on #%d%s: %s", number, _not_found_hint(res), res.stderr)
         return False
 
     return True
@@ -325,7 +327,7 @@ def gh_issue_create(repo: str, title: str, body: str, labels: list[str]) -> int 
 
     res = run_gh(args)
     if res.returncode != 0:
-        logging.error("Failed to create issue: %s", res.stderr)
+        logger.error("Failed to create issue: %s", res.stderr)
         return None
 
     out = (res.stdout or "").strip()

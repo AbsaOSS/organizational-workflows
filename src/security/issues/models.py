@@ -20,8 +20,8 @@ from dataclasses import dataclass, field
 
 from core.github.projects import ProjectPrioritySync
 from core.models import Issue
-
 from security.alerts.models import Alert
+
 
 IssueBodySnapshot = tuple[str, str]  # (repo_full, original_body) snapshot captured before parent body writes
 ParentOriginalBodies = dict[int, IssueBodySnapshot]  # Maps issue number → body snapshot for parent body updates
@@ -36,9 +36,10 @@ class IssueIndex:
 
     `child_by_identity_key` and `child_by_alert_hash` are **lookup-only** maps, keyed by each issue's
     stored **Finding Identity** and **Result Hash**. Several issues can share a key (a reused AquaSec
-    Fingerprint ordinal, distinct platform rows, or plain duplicates), so each map keeps one preferred issue per key - open
-    before closed, then the lowest number - and is never enumerated. The Result Hash map also catches
-    `sast` issues created before the Finding Identity was adopted, when only the Result Hash was stored.
+    Fingerprint ordinal, distinct platform rows, or plain duplicates), so each map keeps one preferred
+    issue per key - open before closed, then the lowest number - and is never enumerated.
+    The Result Hash map also catches `sast` issues created before the Finding Identity was adopted,
+    when only the Result Hash was stored.
     Matching derives all shared-key candidates from `children`, not only these preferred winners.
 
     `unkeyed_children` lists child issues whose Secmeta stores neither key. They cannot be matched,

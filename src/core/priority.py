@@ -14,9 +14,9 @@
 # limitations under the License.
 #
 
-"""Severity-to-priority mapping – parsing the user-defined
-``severity=priority`` config string and resolving a severity to its
-priority value.
+"""Severity-to-priority mapping.
+
+Parse the user-defined ``severity=priority`` config string and resolve a severity to its priority value.
 """
 
 

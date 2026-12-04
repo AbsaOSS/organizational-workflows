@@ -35,6 +35,7 @@ from security.issues.models import SyncResult
 from security.notifications.card import build_message_payload, build_security_card
 from security.notifications.links import NotificationLinks
 
+
 logger = logging.getLogger(__name__)
 
 

@@ -1,180 +1,87 @@
 # Developer Guide
 
 - [Project Setup](#project-setup)
-- [Run Pylint Check Locally \[.py\]](#run-pylint-check-locally-py)
-- [Run Black Tool Locally \[.py\]](#run-black-tool-locally-py)
-- [Run mypy Tool Locally \[.py\]](#run-mypy-tool-locally-py)
-- [Run Unit Tests Locally \[.py\]](#run-unit-tests-locally-py)
-- [Code Coverage \[.py\]](#code-coverage-py)
-- [Run All Quality Checks](#run-all-quality-checks)
+- [Quality Gates](#quality-gates)
+- [Lint and Format Policy](#lint-and-format-policy)
+- [Dependencies](#dependencies)
+- [Running Individual Tests](#running-individual-tests)
+- [CI](#ci)
 - [Releasing](#releasing)
 
 ## Project Setup
 
-If you need to build the project locally, follow the steps for dedicated solution:
-
-- **Security Solution:** [Running Locally](src/security/README.md#running-locally), domain language and rules in [CONTEXT.md](src/security/CONTEXT.md)
-
----
-
-## Run Pylint Check Locally [.py]
-
-This project uses [Pylint](https://pypi.org/project/pylint/) for static code analysis. Pylint analyses your code without actually running it. It checks for errors, enforces coding standards, and looks for code smells.
-
-Pylint displays a global evaluation score for the code, rated out of a maximum score of 10.0. We are aiming to keep our code quality high above the score 9.0.
-
-### Run Pylint
-
-Run Pylint on all files that are currently tracked by Git in the project.
+Install Python 3.14, Make, and
+<a href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noopener noreferrer">uv</a>
+**0.13.7 or newer 0.13.x** (range set in `pyproject.toml`; `.python-version` selects Python).
 
 ```bash
-pylint $(git ls-files '*.py')
+make install   # sync .venv from uv.lock, including dev tools
+make qa        # run all quality gates
 ```
 
-To run Pylint on a specific file, follow the pattern `pylint <path_to_file>/<name_of_file>.py`.
+No environment activation is needed; Make runs tools through uv. `make help` lists all targets.
 
-Example:
+If `uv` fails with `invalid peer certificate: UnknownIssuer` behind a corporate proxy, point `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` to a CA bundle that includes your proxy certificate.
+
+For the Security solution, see [Running Locally](src/security/README.md#running-locally)
+and the domain language in [CONTEXT.md](src/security/CONTEXT.md).
+
+## Quality Gates
+
+Local runs and pull-request CI use the same Make targets.
+
+| Command | Purpose |
+|---|---|
+| `make qa` | Run every gate below |
+| `make lint` | Ruff on `src/`, including security and complexity (max 10); correctness checks (`F`, `E9`, `B`) on `tests/` |
+| `make format` | Ruff format check on `src/` (no rewrite) |
+| `make typecheck` | mypy |
+| `make unit-test` | Full pytest suite with at least 80% source coverage |
+| `make audit` | `uv audit --locked` of runtime and dev dependencies |
+| `make lock-check` | Check that `uv.lock` is consistent with the project configuration |
+| `make fix` | Apply Ruff fixes and formatting (modifies files); also `make lint-fix`, `make format-fix` |
+
+`make qa` never modifies files. For an HTML coverage report, run
+`uv run --locked pytest tests/ --cov=src --cov-report=html` and open `htmlcov/index.html`.
+
+## Lint and Format Policy
+
+- Ruff is the only linter and formatter. Configuration is in `pyproject.toml`: Python 3.14, 120-character lines, Google-style docstrings.
+- Tests get correctness-only lint through Make; do not reformat them or add annotations/docstrings for production rules. Coverage measures `src/` only.
+- Do not disable security or complexity rules globally; justify any exception narrowly.
+- mypy keeps its existing policy (tests are not checked).
+
+## Dependencies
+
+Runtime packages go in `[project.dependencies]`, dev and test tools in `[dependency-groups.dev]`.
+After changing either:
 
 ```bash
-pylint src/security/promote_alerts.py
+make lock      # resolves against public PyPI
+make install
+make qa
 ```
 
-### Expected Output
+Commit `pyproject.toml` and `uv.lock` together; never commit private index URLs or credentials.
+Use `make lock`: Make defaults to public PyPI, but user-level uv configuration still applies.
+For exactly pinned dependencies, update the manifest pin before regenerating the lock.
 
-This is an example of the expected console output after running the tool:
-
-```
-************* Module main
-main.py:30:0: C0116: Missing function or method docstring (missing-function-docstring)
-
-------------------------------------------------------------------
-Your code has been rated at 9.41/10 (previous run: 8.82/10, +0.59)
-```
-
----
-
-## Run Black Tool Locally [.py]
-
-This project uses [Black](https://github.com/psf/black) for code formatting. Black aims for consistency, generality, readability and reducing git diffs. The coding style used can be viewed as a strict subset of PEP 8.
-
-The root project file `pyproject.toml` defines the Black tool configuration. In this project we accept a line length of 120 characters.
-
-### Run Black
-
-Run Black on all files that are currently tracked by Git in the project.
+## Running Individual Tests
 
 ```bash
-black $(git ls-files '*.py')
+uv run --locked pytest tests/security/test_config.py -q
+uv run --locked pytest tests/security/test_config.py -k validate -q
 ```
 
-To run Black on a specific file, follow the pattern `black <path_to_file>/<name_of_file>.py`.
+A global fixture blocks real `gh` subprocess calls; mock external operations.
 
-Example:
+## CI
 
-```bash
-black src/security/promote_alerts.py
-```
+`.github/workflows/check_python.yml` runs on pull requests, pushes to `master`, and manual dispatch.
+Python-related changes and manual runs trigger `make -k qa`, which continues after failed gates.
+Require **CI Success** in the branch ruleset.
 
-### Expected Output
-
-This is an example of the expected console output after running the tool:
-
-```
-All done! ✨ 🍰 ✨
-1 file reformatted.
-```
-
----
-
-## Run mypy Tool Locally [.py]
-
-This project uses [mypy](https://mypy.readthedocs.io/en/stable/) which is a static type checker for Python.
-
-> Type checkers help ensure that you're using variables and functions in your code correctly. With mypy, add type hints (PEP 484) to your Python programs, and mypy will warn you when you use those types incorrectly.
-
-mypy configuration is in the `pyproject.toml` file.
-
-### Run mypy
-
-Run mypy on all files in the project.
-
-```bash
-mypy .
-```
-
-To run mypy check on a specific file, follow the pattern `mypy <path_to_file>/<name_of_file>.py`.
-
-Example:
-
-```bash
-mypy src/security/promote_alerts.py
-```
-
-### Expected Output
-
-This is an example of the expected console output after running the tool:
-
-```
-Success: no issues found in 1 source file
-```
-
----
-
-## Run Unit Tests Locally [.py]
-
-Unit tests are written using the Pytest framework.
-
-Execute all tests located in the tests directory:
-
-```bash
-pytest tests/
-```
-
-Run a single test file:
-
-```bash
-pytest tests/security/test_collect_alert.py -q
-```
-
-Run a single test function (node id):
-
-```bash
-pytest tests/security/test_collect_alert.py::test_collect_successful -q
-```
-
----
-
-## Code Coverage [.py]
-
-This project uses [pytest-cov](https://pypi.org/project/pytest-cov/) to generate test coverage reports. The objective of the project is to achieve a minimum score of 80%.
-
-To generate the coverage report, run the following command:
-
-```bash
-pytest tests/ --cov=src --cov-fail-under=80 --cov-report=html
-```
-
-See the coverage report on the path:
-
-```bash
-open htmlcov/index.html
-```
-
----
-
-## Run All Quality Checks
-
-Use the `Makefile` to run all quality gates at once:
-
-For **Python** related checks run:
-
-```bash
-make py-qa
-```
-
-This runs Black (formatting check), Pylint (static analysis), mypy (type checking), and pytest (unit tests with coverage) sequentially.
-
----
+The reusable AquaSec workflow uses the same locked environment setup.
 
 ## Releasing
 

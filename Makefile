@@ -1,20 +1,49 @@
-.PHONY: black pylint mypy pytest-unit py-qa
+.DEFAULT_GOAL := help
 
-PYTHON   := .venv/bin/python
-PY_FILES := $(shell git ls-files '*.py')
-MIN_PYLINT_SCORE = 9.0
-MIN_COVERAGE = 80
+# Clear inherited index environment settings; user-level uv configuration can still apply.
+export UV_INDEX :=
+export UV_EXTRA_INDEX_URL :=
+export UV_DEFAULT_INDEX := https://pypi.org/simple
 
-black: ## Run Black formatter
-	$(PYTHON) -m black .
+.PHONY: help install lock lock-check lint lint-fix format format-fix typecheck unit-test audit fix qa
 
-pylint: ## Run Pylint (threshold >= 9.5)
-	$(PYTHON) -m pylint --fail-under=$(MIN_PYLINT_SCORE) $(PY_FILES)
+help: # Show available commands
+	@grep -E '^[a-zA-Z_-]+:.*# ' $(MAKEFILE_LIST) | sed 's/:[^#]*# / - /' | sort
 
-mypy: ## Run mypy static type checker
-	$(PYTHON) -m mypy .
+install: # Synchronize the locked development environment
+	uv sync --locked
 
-pytest-unit: ## Run unit tests with coverage (threshold >= 80%)
-	$(PYTHON) -m pytest tests/ --cov=src --cov-fail-under=$(MIN_COVERAGE)
+lock: # Resolve dependencies against public PyPI and update uv.lock
+	uv lock
 
-py-qa: black pylint mypy pytest-unit
+lock-check: # Check that uv.lock is consistent with the project configuration
+	uv lock --check
+
+lint: # Check source lint, security, and complexity; tests get correctness checks only
+	uv run --locked ruff check src
+	uv run --locked ruff check tests --select F,E9,B
+
+lint-fix: # Apply safe Ruff fixes to source and tests
+	uv run --locked ruff check --fix src
+	uv run --locked ruff check --fix tests --select F,E9,B
+
+format: # Check production source formatting without modifying files
+	uv run --locked ruff format --check src
+
+format-fix: # Apply Ruff formatting to production source
+	uv run --locked ruff format src
+
+typecheck: # Run mypy with the existing source-checking policy
+	uv run --locked mypy .
+
+unit-test: # Run all tests with at least 80% source coverage
+	uv run --locked pytest tests/ --cov=src
+
+audit: # Audit locked runtime and development dependencies
+	uv audit --locked
+
+fix: # Apply safe lint fixes, then formatting
+	$(MAKE) lint-fix
+	$(MAKE) format-fix
+
+qa: lint format typecheck unit-test audit lock-check # Run every quality gate

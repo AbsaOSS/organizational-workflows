@@ -39,7 +39,7 @@ class NotificationLinks:
     aqua_url: str = AQUA_PLATFORM_URL
 
     @classmethod
-    def build(cls, *, repo: str, server_url: str, run_id: str) -> "NotificationLinks":
+    def build(cls, *, repo: str, server_url: str, run_id: str) -> NotificationLinks:
         """Build the card links from already-resolved configuration values.
 
         Args:

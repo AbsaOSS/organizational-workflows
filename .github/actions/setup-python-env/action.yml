@@ -1,0 +1,24 @@
+name: Setup Python Environment
+description: Install the pinned uv and synchronize the locked project environment.
+
+inputs:
+  working-directory:
+    description: Project directory containing pyproject.toml and uv.lock, relative to the caller workspace.
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        version: "0.13.9"
+        require-checksums: "true"
+        working-directory: ${{ inputs.working-directory }}
+
+    - name: Synchronize dependencies
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        UV_MALWARE_CHECK: "1"
+      run: uv sync --locked

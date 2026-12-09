@@ -22,6 +22,7 @@ from core.github.client import run_gh
 from core.github.issues import gh_label_create
 from security.constants import DRY_RUN_PREFIX, LOGGING_PREFIX, REQUIRED_LABEL_SPECS
 
+
 logger = logging.getLogger(__name__)
 
 

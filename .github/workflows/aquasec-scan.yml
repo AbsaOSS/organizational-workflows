@@ -96,25 +96,20 @@ permissions:
 jobs:
   aquasec-scan-to-issues:
     name: AquaSec Scan to Issues
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: AbsaOSS/organizational-workflows
           ref: ${{ job.workflow_sha }}
           path: org-workflows
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - name: Set up uv and Python
+        uses: ./org-workflows/.github/actions/setup-python-env
         with:
-          python-version: '3.14'
-          cache: 'pip'
-          cache-dependency-path: org-workflows/requirements.txt
-
-      - name: Install dependencies
-        run: pip install -r org-workflows/requirements.txt
+          working-directory: org-workflows
 
       - name: Create issues from security alerts
         env:
@@ -128,13 +123,13 @@ jobs:
           PROJECT_ORG: ${{ inputs.project-org }}
           MIN_SEVERITY: ${{ inputs.min-severity }}
         run: |
-          python3 org-workflows/src/security/main.py \
+          uv run --no-sync --project org-workflows python org-workflows/src/security/main.py \
             --scan-output aquasec_scan.json \
             ${{ inputs.dry-run && '--dry-run' || '' }} \
             ${{ inputs.verbose-logging && '--verbose' || '' }}
 
       - name: Upload scan findings artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aquasec-night-scan
           path: aquasec_scan.json

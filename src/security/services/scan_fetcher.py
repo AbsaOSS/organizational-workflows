@@ -25,6 +25,7 @@ import requests
 
 from security.constants import AQUA_SCAN_URL, FETCH_PAGE_SIZE, FETCH_SLEEP_SECONDS, HTTP_TIMEOUT, LOGGING_PREFIX
 
+
 logger = logging.getLogger(__name__)
 
 

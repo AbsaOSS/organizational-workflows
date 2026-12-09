@@ -20,13 +20,12 @@ dev = [
 
 [tool.uv]
 package = false
-required-version = "==0.13.9"
+required-version = ">=0.13.7,<0.14"
 
 [tool.ruff]
 target-version = "py314"
 line-length = 120
 src = ["src"]
-extend-exclude = ["tests"]
 
 [tool.ruff.lint]
 allowed-confusables = ["\u2013"]  # Preserve existing en dashes in rendered content.
@@ -44,6 +43,9 @@ ignore = [
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
+[tool.ruff.lint.per-file-ignores]
+"src/security/issues/templates.py" = ["W291"]
+
 [tool.ruff.lint.mccabe]
 max-complexity = 10
 
@@ -60,6 +62,7 @@ omit = ["tests/*"]
 
 [tool.coverage.report]
 show_missing = true
+fail_under = 80
 
 [tool.mypy]
 check_untyped_defs = true

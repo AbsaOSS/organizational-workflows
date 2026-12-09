@@ -36,7 +36,7 @@ class RepositoryFetcher:
     def __init__(self, bearer_token: str) -> None:
         self.bearer_token = bearer_token
 
-    # TODO: Reduce cyclomatic complexity (C901) by decomposing this method in a follow-up task.
+    # TODO: Reduce cyclomatic complexity (C901) by decomposing this method; see #164.
     def fetch_repository_id(self, repo: str) -> str:  # noqa: C901
         """Fetch one distinct AquaSec repository UUID for a GitHub owner/repo.
 

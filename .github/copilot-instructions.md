@@ -56,7 +56,7 @@ Patterns
 - Use American English (colored, serialize, behavior)
 
 Testing
-- Production Ruff lint and formatting rules do not apply to `tests/`
+- Production Ruff lint and formatting rules do not apply to `tests/` in the Make targets; `make lint` and `make lint-fix` use a separate test pass with `--select F,E9,B` (single Ruff config in `pyproject.toml`, no extra `ruff.toml`)
 - Do not reformat tests or add annotations/docstrings only to satisfy production style rules
 - Change tests for behavior, regression coverage, or necessary fixture updates, not style-only cleanup
 - Use pytest for all tests, fixtures, parametrization, and exception assertions
@@ -73,15 +73,15 @@ Testing
 - Use `@pytest.mark.parametrize` for data-driven tests (negative/failure scenarios with multiple similar cases)
 
 Quality gates (run after changes, fix only if below threshold)
-- Use uv with the version pinned in `pyproject.toml` and Python selected by `.python-version`
+- Use uv within the range set in `pyproject.toml` and Python selected by `.python-version`
 - `pyproject.toml` and committed `uv.lock` are the dependency source of truth; keep runtime and dev dependencies separate
 - Use `make install` for locked setup, `make lock` after dependency changes, and commit manifest and lock updates together
-- Local and CI gates must use the same Make targets and shared frozen uv setup
-- Ruff is the sole linter/formatter, scoped to `src/`: `S` security rules and `C90` complexity limit 10 remain enabled
+- Local and CI gates must use the same Make targets and shared locked uv setup
+- Ruff is the sole linter/formatter: lint and format apply to `src/` (`S` security rules and `C90` complexity limit 10 remain enabled); `tests/` get correctness-only lint (`F`, `E9`, `B`)
 - Preserve the existing mypy policy; tests are not subject to strict typing
-- Run the full pytest suite with at least 80% source coverage (`MIN_COVERAGE` in the Makefile); keep tests excluded from source coverage
+- Run the full pytest suite with at least 80% source coverage; keep tests excluded from source coverage
 - Include native `uv audit --locked` and lock consistency in the aggregate QA command
 - Keep checks non-mutating; use `make fix`, `make lint-fix`, or `make format-fix` explicitly to modify `src/`
 - Do all changes at once and run the gates afterward
-- Run ALWAYS all quality gates at once: `make py-qa`
+- Run ALWAYS all quality gates at once: `make qa`
 - Once a quality gate passes, do not re-run it in different scenarios

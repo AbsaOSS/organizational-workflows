@@ -1,13 +1,10 @@
 name: Setup Python Environment
-description: Install pinned uv and Python, then synchronize the locked project environment.
+description: Install the pinned uv and synchronize the locked project environment.
 
 inputs:
-  project-directory:
-    description: Project path relative to the caller workspace.
+  working-directory:
+    description: Project directory containing pyproject.toml and uv.lock, relative to the caller workspace.
     default: "."
-  install-dev:
-    description: Whether to install development dependencies (true or false).
-    default: "true"
 
 runs:
   using: composite
@@ -17,24 +14,11 @@ runs:
       with:
         version: "0.13.9"
         require-checksums: "true"
-        working-directory: ${{ inputs.project-directory }}
-        enable-cache: true
-        cache-dependency-glob: "uv.lock"
-
-    - name: Install Python
-      shell: bash
-      working-directory: ${{ inputs.project-directory }}
-      run: uv python install
+        working-directory: ${{ inputs.working-directory }}
 
     - name: Synchronize dependencies
       shell: bash
-      working-directory: ${{ inputs.project-directory }}
+      working-directory: ${{ inputs.working-directory }}
       env:
-        INSTALL_DEV: ${{ inputs.install-dev }}
-      run: |
-        set -euo pipefail
-        case "$INSTALL_DEV" in
-          true) uv sync --frozen ;;
-          false) uv sync --frozen --no-dev ;;
-          *) echo "::error::install-dev must be true or false"; exit 1 ;;
-        esac
+        UV_MALWARE_CHECK: "1"
+      run: uv sync --locked

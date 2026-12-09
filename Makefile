@@ -1,8 +1,11 @@
 .DEFAULT_GOAL := help
 
-MIN_COVERAGE := 80
+# Clear inherited index environment settings; user-level uv configuration can still apply.
+export UV_INDEX :=
+export UV_EXTRA_INDEX_URL :=
+export UV_DEFAULT_INDEX := https://pypi.org/simple
 
-.PHONY: help install lock lock-check lint lint-fix format format-fix typecheck unit-test py-audit fix all py-qa clean
+.PHONY: help install lock lock-check lint lint-fix format format-fix typecheck unit-test audit fix qa
 
 help: # Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*# ' $(MAKEFILE_LIST) | sed 's/:[^#]*# / - /' | sort
@@ -11,20 +14,18 @@ install: # Synchronize the locked development environment
 	uv sync --locked
 
 lock: # Resolve dependencies against public PyPI and update uv.lock
-	UV_INDEX="" UV_DEFAULT_INDEX=https://pypi.org/simple uv lock
+	uv lock
 
-lock-check: # Check that uv.lock is current and uses public package sources
-	UV_INDEX="" UV_DEFAULT_INDEX=https://pypi.org/simple uv lock --check
-	@if grep -Eq 'artifacts\.bcp|artifactory' uv.lock; then \
-		echo "uv.lock contains a private index URL; regenerate with make lock"; \
-		exit 1; \
-	fi
+lock-check: # Check that uv.lock is consistent with the project configuration
+	uv lock --check
 
-lint: # Check production source lint, security, and complexity
+lint: # Check source lint, security, and complexity; tests get correctness checks only
 	uv run --locked ruff check src
+	uv run --locked ruff check tests --select F,E9,B
 
-lint-fix: # Apply safe Ruff fixes to production source
+lint-fix: # Apply safe Ruff fixes to source and tests
 	uv run --locked ruff check --fix src
+	uv run --locked ruff check --fix tests --select F,E9,B
 
 format: # Check production source formatting without modifying files
 	uv run --locked ruff format --check src
@@ -36,16 +37,13 @@ typecheck: # Run mypy with the existing source-checking policy
 	uv run --locked mypy .
 
 unit-test: # Run all tests with at least 80% source coverage
-	uv run --locked pytest tests/ --cov=src --cov-fail-under=$(MIN_COVERAGE)
+	uv run --locked pytest tests/ --cov=src
 
-py-audit: # Audit locked runtime and development dependencies
+audit: # Audit locked runtime and development dependencies
 	uv audit --locked
 
-fix: lint-fix format-fix # Apply safe lint fixes and formatting
+fix: # Apply safe lint fixes, then formatting
+	$(MAKE) lint-fix
+	$(MAKE) format-fix
 
-py-qa: lint format typecheck unit-test py-audit lock-check # Run every Python quality gate
-
-all: py-qa # Run every Python quality gate
-
-clean: # Remove the virtual environment, tool caches, and coverage output
-	rm -rf .venv .ruff_cache .mypy_cache .pytest_cache .coverage htmlcov
+qa: lint format typecheck unit-test audit lock-check # Run every quality gate

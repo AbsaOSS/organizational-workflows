@@ -18,7 +18,7 @@
 - Begin coding. Feel free to ask questions and collaborate with us.
   - Commit messages should reference the GitHub Issue and provide a concise description: **#34 - Implement Feature X**
   - Remember to include tests for your code.
-  - Run `make py-qa` and fix any failures before opening a Pull Request (see [DEVELOPERS.md](DEVELOPERS.md)).
+  - Run `make qa` and fix any failures before opening a Pull Request (see [DEVELOPERS.md](DEVELOPERS.md)).
 - Once done, push to your fork and submit a Pull Request to our `master` branch:
   - Pull Request titles should begin with the GitHub Issue number: **45 - Implementing New Analytics Feature**
   - Ensure the Pull Request description clearly outlines your solution and follows our Pull Request template.

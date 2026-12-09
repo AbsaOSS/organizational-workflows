@@ -77,7 +77,7 @@ jobs:
 
       # -k runs every gate even when one fails, so one run reports all violations.
       - name: Quality gates
-        run: make -k py-qa
+        run: make -k qa
 
   # Single required check: skipped gates pass only when no Python-related file changed.
   ci-success:

@@ -106,11 +106,10 @@ jobs:
           path: org-workflows
           persist-credentials: false
 
-      - name: Set up runtime environment
+      - name: Set up uv and Python
         uses: ./org-workflows/.github/actions/setup-python-env
         with:
-          project-directory: org-workflows
-          install-dev: "false"
+          working-directory: org-workflows
 
       - name: Create issues from security alerts
         env:
@@ -124,7 +123,7 @@ jobs:
           PROJECT_ORG: ${{ inputs.project-org }}
           MIN_SEVERITY: ${{ inputs.min-severity }}
         run: |
-          org-workflows/.venv/bin/python org-workflows/src/security/main.py \
+          uv run --no-sync --project org-workflows python org-workflows/src/security/main.py \
             --scan-output aquasec_scan.json \
             ${{ inputs.dry-run && '--dry-run' || '' }} \
             ${{ inputs.verbose-logging && '--verbose' || '' }}

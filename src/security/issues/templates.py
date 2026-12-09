@@ -37,11 +37,11 @@ PARENT_BODY_TEMPLATE = """## General Information
 
 ## Risk Assessment
 
-- **Impact:** {{ extraData.impact }}\x20\x20
+- **Impact:** {{ extraData.impact }}  
   *(Potential impact if the vulnerability is successfully exploited)*
-- **Likelihood:** {{ extraData.likelihood }}\x20\x20
+- **Likelihood:** {{ extraData.likelihood }}  
   *(How easily the vulnerability can be exploited in practice)*
-- **Confidence:** {{ extraData.confidence }}\x20\x20
+- **Confidence:** {{ extraData.confidence }}  
   *(How confident the finding is; likelihood of false positive)*
 
 ## Remediation

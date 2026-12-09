@@ -217,7 +217,7 @@ def _child_match_signature(issue: Issue) -> tuple[str, str, str]:
     return identity, alert_hash, display
 
 
-# TODO: Reduce cyclomatic complexity (C901) by decomposing this function in a follow-up task.
+# TODO: Reduce cyclomatic complexity (C901) by decomposing this function; see #164.
 def _shared_hash_matches(  # noqa: C901
     alerts: dict[int, Alert], issue_index: IssueIndex, result: ChildMatchResult, *, want_open: bool, dry_run: bool
 ) -> set[int]:
@@ -310,7 +310,7 @@ def _shared_hash_matches(  # noqa: C901
     return handled
 
 
-# TODO: Reduce cyclomatic complexity (C901) by decomposing this function in a follow-up task.
+# TODO: Reduce cyclomatic complexity (C901) by decomposing this function; see #164.
 def resolve_child_matches(  # noqa: C901
     alerts: dict[int, Alert], issue_index: IssueIndex, *, dry_run: bool = False
 ) -> ChildMatchResult:
@@ -431,7 +431,7 @@ def maybe_reopen_parent_issue(
         bump_severity(stats.parents_reopened_by_severity, parent_severity)
 
 
-# TODO: Reduce cyclomatic complexity (C901) by decomposing this function in a follow-up task.
+# TODO: Reduce cyclomatic complexity (C901) by decomposing this function; see #164.
 def _close_resolved_parent_issues(  # noqa: C901
     issue_index: IssueIndex,
     *,
@@ -497,7 +497,7 @@ def _close_resolved_parent_issues(  # noqa: C901
             bump_severity(stats.parents_closed_by_severity, parent_severity)
 
 
-# TODO: Reduce cyclomatic complexity (C901) by decomposing this function in a follow-up task.
+# TODO: Reduce cyclomatic complexity (C901) by decomposing this function; see #164.
 def ensure_parent_issue(  # noqa: C901
     alert: Alert,
     issues: dict[int, Issue],

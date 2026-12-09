@@ -36,7 +36,7 @@ The entry point is `src/security/main.py`. It runs the full pipeline: authentica
 ### Prerequisites
 
 - Python 3.14 (current required runtime)
-- uv 0.13.9 (pinned in the root `pyproject.toml`)
+- uv 0.13.7 or newer 0.13.x (range in the root `pyproject.toml`)
 - Install and authenticate GitHub CLI: `gh auth login`
 - Required labels are created automatically if missing; the token needs `issues: write`
 - AquaSec required credentials available as environment variables: `AQUA_KEY`, `AQUA_SECRET`

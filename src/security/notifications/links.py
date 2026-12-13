@@ -17,9 +17,8 @@
 """Links displayed on the Teams notification card."""
 
 from dataclasses import dataclass
-from urllib.parse import quote
 
-from security.constants import AQUA_PLATFORM_URL, GITHUB_BASE_URL, LABEL_SCOPE_SECURITY, LABEL_TYPE_AQUASEC
+from security.constants import AQUA_PLATFORM_URL, GITHUB_BASE_URL
 
 
 @dataclass
@@ -39,21 +38,19 @@ class NotificationLinks:
     aqua_url: str = AQUA_PLATFORM_URL
 
     @classmethod
-    def build(cls, *, repo: str, server_url: str, run_id: str) -> "NotificationLinks":
+    def build(cls, *, repo: str, server_url: str, run_id: str, repo_url: str) -> "NotificationLinks":
         """Build the card links from already-resolved configuration values.
 
         Args:
             repo: Full ``owner/name`` of the scanned repository.
             server_url: GitHub server URL. Falls back to ``github.com`` when empty.
             run_id: Workflow run identifier. When empty the run link is omitted.
+            repo_url: Link to the repository's open managed items, supplied by the tracker.
 
         Returns:
             The links to render on the card.
         """
         server = server_url or GITHUB_BASE_URL
         run_url = f"{server}/{repo}/actions/runs/{run_id}" if repo and run_id else ""
-
-        query = quote(f"is:issue is:open label:{LABEL_SCOPE_SECURITY} label:{LABEL_TYPE_AQUASEC}")
-        repo_url = f"{server}/{repo}/issues?q={query}" if repo else ""
 
         return cls(repo=repo, repo_url=repo_url, run_url=run_url)

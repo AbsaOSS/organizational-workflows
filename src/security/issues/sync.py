@@ -26,19 +26,11 @@ import logging
 from collections import Counter
 
 from core.helpers import normalize_path
-from core.github.issues import (
-    gh_issue_add_sub_issue_by_number,
-    gh_issue_create,
-    gh_issue_edit_body,
-    gh_issue_edit_state,
-    gh_issue_edit_title,
-    gh_issue_get_sub_issue_numbers,
-)
-from core.github.projects import ProjectPrioritySync, gh_project_get_priority_field
 from core.models import Issue
 from core.rendering import render_markdown_template, strip_na_sections
 
 from security.alerts.models import Alert, split_aquasec_fingerprint
+from security.trackers.base import PrioritySink, Tracker
 from security.constants import (
     DRY_RUN_PREFIX,
     LABEL_EPIC,
@@ -392,6 +384,7 @@ def find_parent_issue(issue_index: IssueIndex, *, rule_id: str) -> Issue | None:
 
 
 def maybe_reopen_parent_issue(
+    tracker: Tracker,
     repo: str,
     parent_issue: Issue | None,
     *,
@@ -421,7 +414,7 @@ def maybe_reopen_parent_issue(
         bump_severity(stats.parents_reopened_by_severity, parent_severity)
         return
 
-    if gh_issue_edit_state(repo, parent_issue.number, "open"):
+    if tracker.set_state(repo, parent_issue.number, "open"):
         parent_issue.state = "open"
         logging.info("%sReopened parent issue #%d %s", LOGGING_PREFIX, parent_issue.number, rule_id)
         stats.parents_reopened += 1
@@ -429,6 +422,7 @@ def maybe_reopen_parent_issue(
 
 
 def _close_resolved_parent_issues(
+    tracker: Tracker,
     issue_index: IssueIndex,
     *,
     dry_run: bool,
@@ -482,7 +476,7 @@ def _close_resolved_parent_issues(
             parent_issue.state = "closed"
             continue
 
-        if gh_issue_edit_state(repo, parent_issue.number, "closed"):
+        if tracker.set_state(repo, parent_issue.number, "closed"):
             logging.info(
                 "%sClosed parent issue #%d (all children resolved)",
                 LOGGING_PREFIX,
@@ -494,13 +488,14 @@ def _close_resolved_parent_issues(
 
 
 def ensure_parent_issue(
+    tracker: Tracker,
     alert: Alert,
     issues: dict[int, Issue],
     issue_index: IssueIndex,
     *,
     dry_run: bool,
     severity_priority_map: dict[str, str] | None = None,
-    priority_sync: ProjectPrioritySync | None = None,
+    priority_sync: PrioritySink | None = None,
     parent_original_bodies: ParentOriginalBodies,
     stats: SyncStats,
 ) -> Issue | None:
@@ -548,7 +543,7 @@ def ensure_parent_issue(
 
         # Detect parent title drift and update when needed.
         expected_title = build_parent_issue_title(rule_id)
-        if expected_title != (existing.title or ""):
+        if tracker.comparable_title(expected_title) != tracker.comparable_title(existing.title or ""):
             if dry_run:
                 existing.title = expected_title
                 logging.info("%sWould update parent issue #%d title", DRY_RUN_PREFIX, existing.number)
@@ -558,7 +553,7 @@ def ensure_parent_issue(
                 stats.parents_title_updated += 1
                 bump_severity(stats.parents_title_updated_by_severity, severity_stored)
             else:
-                if gh_issue_edit_title(repo_full, existing.number, expected_title):
+                if tracker.set_title(repo_full, existing.number, expected_title):
                     existing.title = expected_title
                     logging.info("%sUpdated parent issue #%d title", LOGGING_PREFIX, existing.number)
                     logging.debug("New updated title for parent issue #%d: %s", existing.number, expected_title)
@@ -588,7 +583,7 @@ def ensure_parent_issue(
         issue_index.parent_by_rule_id[rule_id] = placeholder
         return placeholder
 
-    num = gh_issue_create(repo_full, title, body, labels)
+    num = tracker.create(repo_full, title, body, labels, kind="parent")
     if num is None:
         return None
 
@@ -681,6 +676,7 @@ def _handle_new_child_issue(
         mirrored = Issue(number=0, state="open", title=title, body=body)
         _index_child_issue(sync.issue_index, mirrored, identity_key=ctx.identity_key, alert_hash=ctx.alert_hash)
         maybe_reopen_parent_issue(
+            sync.tracker,
             ctx.repo,
             parent_issue,
             rule_id=ctx.rule_id,
@@ -692,7 +688,7 @@ def _handle_new_child_issue(
             sync.priority_sync.enqueue(ctx.repo, 0, ctx.severity, sync.severity_priority_map)
         return
 
-    num = gh_issue_create(ctx.repo, title, body, [LABEL_SCOPE_SECURITY, LABEL_TYPE_AQUASEC])
+    num = sync.tracker.create(ctx.repo, title, body, [LABEL_SCOPE_SECURITY, LABEL_TYPE_AQUASEC], kind="child")
     if num is None:
         return
 
@@ -714,6 +710,7 @@ def _handle_new_child_issue(
 
     if parent_issue is not None:
         maybe_reopen_parent_issue(
+            sync.tracker,
             ctx.repo,
             parent_issue,
             rule_id=ctx.rule_id,
@@ -721,7 +718,7 @@ def _handle_new_child_issue(
             stats=sync.stats,
             severity=ctx.severity,
         )
-        if gh_issue_add_sub_issue_by_number(ctx.repo, parent_issue.number, num):
+        if sync.tracker.link_child(ctx.repo, parent_issue.number, num):
             logging.debug(
                 "Added link child issue #%d to parent #%d (alert FP=%s)", num, parent_issue.number, ctx.identity_key[:8]
             )
@@ -756,7 +753,7 @@ def _maybe_reopen_child(
         reopened = True
         child_issue.state = "open"
         logging.info("%sWould reopen child issue #%d", DRY_RUN_PREFIX, child_issue.number)
-    elif gh_issue_edit_state(ctx.repo, child_issue.number, "open"):
+    elif sync.tracker.set_state(ctx.repo, child_issue.number, "open"):
         reopened = True
         child_issue.state = "open"
         logging.info("%sReopened child issue #%d", LOGGING_PREFIX, child_issue.number)
@@ -765,6 +762,7 @@ def _maybe_reopen_child(
         sync.stats.children_reopened += 1
         bump_severity(sync.stats.children_reopened_by_severity, ctx.severity)
         maybe_reopen_parent_issue(
+            sync.tracker,
             ctx.repo,
             parent_issue,
             rule_id=ctx.rule_id,
@@ -822,7 +820,7 @@ def _rebuild_and_apply_child_body(
     human_body = build_child_issue_body(ctx.alert)
     new_body = render_secmeta(secmeta) + "\n\n" + human_body
 
-    if new_body != child_issue.body:
+    if sync.tracker.comparable_body(new_body) != sync.tracker.comparable_body(child_issue.body):
         if sync.dry_run:
             logging.info("%sWould update child issue #%d body", DRY_RUN_PREFIX, child_issue.number)
             if logging.getLogger().isEnabledFor(logging.DEBUG):
@@ -832,7 +830,7 @@ def _rebuild_and_apply_child_body(
             sync.stats.children_body_updated += 1
             bump_severity(sync.stats.children_body_updated_by_severity, ctx.severity)
         else:
-            if gh_issue_edit_body(ctx.repo, child_issue.number, new_body):
+            if sync.tracker.set_body(ctx.repo, child_issue.number, new_body):
                 child_issue.body = new_body
                 logging.info("%sUpdated child issue #%d body", LOGGING_PREFIX, child_issue.number)
                 sync.stats.children_body_updated += 1
@@ -847,7 +845,7 @@ def _sync_child_title(
 ) -> None:
     """Fix title drift and ensure the priority on the child issue."""
     expected_title = build_issue_title(ctx.rule_description, ctx.identity_key, ctx.severity)
-    if expected_title != (child_issue.title or ""):
+    if sync.tracker.comparable_title(expected_title) != sync.tracker.comparable_title(child_issue.title or ""):
         if sync.dry_run:
             logging.info("%sWould update child issue #%d title", DRY_RUN_PREFIX, child_issue.number)
             logging.debug(
@@ -856,7 +854,7 @@ def _sync_child_title(
             sync.stats.children_title_updated += 1
             bump_severity(sync.stats.children_title_updated_by_severity, ctx.severity)
         else:
-            if gh_issue_edit_title(ctx.repo, child_issue.number, expected_title):
+            if sync.tracker.set_title(ctx.repo, child_issue.number, expected_title):
                 child_issue.title = expected_title
                 logging.info("%sUpdated child issue #%d title", LOGGING_PREFIX, child_issue.number)
                 logging.debug("New updated title for child issue #%d: %s", child_issue.number, expected_title)
@@ -877,7 +875,7 @@ def _ensure_child_linked_to_parent(
     """Detect and repair a missing parent-to-child sub-issue link."""
     cache = sync.parent_sub_issues_cache
     if parent_issue.number not in cache:
-        cache[parent_issue.number] = gh_issue_get_sub_issue_numbers(ctx.repo, parent_issue.number)
+        cache[parent_issue.number] = sync.tracker.get_children(ctx.repo, parent_issue.number)
 
     if child_issue.number in cache[parent_issue.number]:
         return
@@ -894,7 +892,7 @@ def _ensure_child_linked_to_parent(
         sync.stats.children_relinked += 1
         return
 
-    if gh_issue_add_sub_issue_by_number(ctx.repo, parent_issue.number, child_issue.number):
+    if sync.tracker.link_child(ctx.repo, parent_issue.number, child_issue.number):
         logging.info(
             "%sRelinked child issue #%d to parent #%d (alert FP=%s)",
             LOGGING_PREFIX,
@@ -966,6 +964,7 @@ def ensure_issue(
     repo_full = alert.repo
 
     parent_issue = ensure_parent_issue(
+        sync.tracker,
         parent_alert if parent_alert is not None else alert,
         sync.issues,
         sync.issue_index,
@@ -1000,38 +999,8 @@ def ensure_issue(
     _handle_existing_child_issue(ctx=ctx, sync=sync, child_issue=matched_issue, parent_issue=parent_issue)
 
 
-def _init_priority_sync(
-    alerts: dict[int, Alert],
-    *,
-    severity_priority_map: dict[str, str],
-    project_number: int | None,
-    project_org: str,
-    dry_run: bool,
-) -> ProjectPrioritySync | None:
-    """Create and return a ``ProjectPrioritySync`` instance, or ``None``."""
-    if not severity_priority_map or not project_number:
-        return None
-
-    org = project_org or ""
-    if not org:
-        first_alert = next(iter(alerts.values()), None)
-        if first_alert:
-            repo_full = first_alert.repo
-            org = repo_full.split("/", 1)[0] if "/" in repo_full else ""
-
-    if not org:
-        logging.warning("Cannot determine org for project priority – priority sync disabled")
-        return None
-
-    pf = gh_project_get_priority_field(org, project_number)
-    if pf is None:
-        logging.warning("Could not load project #%d metadata – priority sync disabled", project_number)
-        return None
-
-    return ProjectPrioritySync(org, project_number, pf, dry_run=dry_run)
-
-
 def _flush_parent_body_updates(
+    tracker: Tracker,
     parent_original_bodies: ParentOriginalBodies,
     issues: dict[int, Issue],
     *,
@@ -1041,6 +1010,7 @@ def _flush_parent_body_updates(
     """Write deferred parent-issue body updates to GitHub.
 
     Args:
+        tracker: Work-item tracker that receives the body writes.
         parent_original_bodies: Pre-sync body snapshots, keyed by parent issue number.
         issues: All repository issues, used to look up each parent by number.
         dry_run: If True, log the intended updates without calling GitHub.
@@ -1050,7 +1020,7 @@ def _flush_parent_body_updates(
         parent_issue = issues.get(num)
         if parent_issue is None:
             continue
-        if parent_issue.body != original_body:
+        if tracker.comparable_body(parent_issue.body) != tracker.comparable_body(original_body):
             severity = load_secmeta(parent_issue.body).get("severity")
             if dry_run:
                 logging.info("%sWould update parent issue #%d body", DRY_RUN_PREFIX, num)
@@ -1061,13 +1031,14 @@ def _flush_parent_body_updates(
                 stats.parents_body_updated += 1
                 bump_severity(stats.parents_body_updated_by_severity, severity)
             else:
-                if gh_issue_edit_body(repo, num, parent_issue.body):
+                if tracker.set_body(repo, num, parent_issue.body):
                     logging.info("%sUpdated parent issue #%d body", LOGGING_PREFIX, num)
                     stats.parents_body_updated += 1
                     bump_severity(stats.parents_body_updated_by_severity, severity)
 
 
 def _close_resolved_child_issues(
+    tracker: Tracker,
     child_issues: list[Issue],
     matched_issues: list[Issue],
     *,
@@ -1112,7 +1083,7 @@ def _close_resolved_child_issues(
             stats.children_closed += 1
             bump_severity(stats.children_closed_by_severity, severity)
             _record_closed_for_notification(issue_changes, child_issue.number, repo=repo, secmeta=secmeta)
-        elif gh_issue_edit_state(repo, child_issue.number, "closed"):
+        elif tracker.set_state(repo, child_issue.number, "closed"):
             logging.info(
                 "%sClosed issue #%d (finding no longer detected in scan)",
                 LOGGING_PREFIX,
@@ -1188,7 +1159,7 @@ def _refresh_child_identity(alert: Alert, child_issue: Issue | None, sync: SyncC
     new_body = replace_secmeta(child_issue.body, secmeta)
     if sync.dry_run:
         logging.info("%sWould update child issue #%d identity bookkeeping", DRY_RUN_PREFIX, child_issue.number)
-    elif not gh_issue_edit_body(alert.repo, child_issue.number, new_body):
+    elif not sync.tracker.set_body(alert.repo, child_issue.number, new_body):
         logging.warning(
             "%sFailed to update Finding Identity for issue #%d in %s",
             LOGGING_PREFIX,
@@ -1223,13 +1194,12 @@ def _select_parent_alerts(
 
 
 def sync_alerts_and_issues(
+    tracker: Tracker,
     alerts: dict[int, Alert],
     issues: dict[int, Issue],
     *,
     dry_run: bool = False,
     severity_priority_map: dict[str, str] | None = None,
-    project_number: int | None = None,
-    project_org: str = "",
     min_severity: str = MIN_SEVERITY_DEFAULT,
 ) -> SyncResult:
     """Sync open alerts into issues."""
@@ -1238,15 +1208,10 @@ def sync_alerts_and_issues(
     issue_index = build_issue_index(issues)
     spm = severity_priority_map or {}
 
-    priority_sync = _init_priority_sync(
-        alerts,
-        severity_priority_map=spm,
-        project_number=project_number,
-        project_org=project_org,
-        dry_run=dry_run,
-    )
+    priority_sync = tracker.make_priority_sink(alerts, severity_priority_map=spm, dry_run=dry_run)
 
     sync = SyncContext(
+        tracker=tracker,
         issues=issues,
         issue_index=issue_index,
         dry_run=dry_run,
@@ -1274,12 +1239,13 @@ def sync_alerts_and_issues(
             parent_alert=parent_alerts[alert.metadata.rule_id],
         )
 
-    _flush_parent_body_updates(sync.parent_original_bodies, issues, dry_run=dry_run, stats=sync.stats)
+    _flush_parent_body_updates(tracker, sync.parent_original_bodies, issues, dry_run=dry_run, stats=sync.stats)
 
     if priority_sync is not None:
         priority_sync.flush()
 
     _close_resolved_child_issues(
+        tracker,
         existing_children,
         list(child_matches.matches.values()),
         dry_run=dry_run,
@@ -1288,7 +1254,11 @@ def sync_alerts_and_issues(
         protected_children=child_matches.protected_children,
     )
     _close_resolved_parent_issues(
-        issue_index, dry_run=dry_run, stats=sync.stats, protected_children=child_matches.protected_children
+        tracker,
+        issue_index,
+        dry_run=dry_run,
+        stats=sync.stats,
+        protected_children=child_matches.protected_children,
     )
 
     _log_sync_summary(sync.stats, dry_run=dry_run)

@@ -18,10 +18,10 @@
 
 from dataclasses import dataclass, field
 
-from core.github.projects import ProjectPrioritySync
 from core.models import Issue
 
 from security.alerts.models import Alert
+from security.trackers.base import PrioritySink, Tracker
 
 IssueBodySnapshot = tuple[str, str]  # (repo_full, original_body) snapshot captured before parent body writes
 ParentOriginalBodies = dict[int, IssueBodySnapshot]  # Maps issue number → body snapshot for parent body updates
@@ -148,12 +148,13 @@ class AlertContext:
 class SyncContext:
     """Shared orchestration state for the sync run."""
 
+    tracker: Tracker
     issues: dict[int, Issue]
     issue_index: IssueIndex
     dry_run: bool
     issue_changes: list[IssueChange] | None
     severity_priority_map: dict[str, str]
-    priority_sync: ProjectPrioritySync | None
+    priority_sync: PrioritySink | None
     stats: SyncStats = field(default_factory=SyncStats)
     parent_sub_issues_cache: dict[int, set[int]] = field(default_factory=dict)
     parent_original_bodies: ParentOriginalBodies = field(default_factory=dict)

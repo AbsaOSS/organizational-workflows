@@ -31,10 +31,10 @@ from security.constants import LOGGING_PREFIX
 from security.config import SecurityConfig
 from security.services.authenticator import AquaSecAuthenticator
 from security.services.issue_syncer import IssueSyncer
-from security.services.label_creator import LabelCreator
 from security.services.notification_sender import NotificationSender
 from security.services.repository_fetcher import RepositoryFetcher
 from security.services.scan_fetcher import ScanFetcher
+from security.trackers.github import GitHubTracker
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +105,11 @@ def main(argv: list[str] | None = None) -> int:
     config.validate()
 
     repo = config.repo
+    tracker = GitHubTracker(
+        project_number=config.project_number,
+        project_org=config.project_org,
+        server_url=config.github_server_url,
+    )
 
     if dry_run := config.dry_run:
         logger.info("%sStarting the DRY-RUN process for %s", LOGGING_PREFIX, repo)
@@ -116,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("ERROR: gh CLI is required. Install and authenticate (gh auth login).")
 
     # Ensure the labels the pipeline relies on exist, creating any that are missing
-    if missing := LabelCreator(repo).ensure_labels(dry_run=dry_run):
+    if missing := tracker.ensure_ready(repo, dry_run=dry_run):
         logger.error(
             "%sRequired labels are missing from %s and could not be created: %s.",
             LOGGING_PREFIX,
@@ -147,11 +152,11 @@ def main(argv: list[str] | None = None) -> int:
     open_alerts = loaded_alerts.open_by_number
 
     # Sync alerts to GitHub Issues
-    syncer = IssueSyncer(config)
+    syncer = IssueSyncer(config, tracker)
     result = syncer.sync(open_alerts, dry_run=dry_run)
 
     # Send Teams notifications
-    if not NotificationSender(config).notify(result, dry_run=dry_run) and config.github_actions:
+    if not NotificationSender(config, tracker).notify(result, dry_run=dry_run) and config.github_actions:
         emit_workflow_warning(
             "The AquaSec security scan completed and all issues were synced, "
             "but the Teams notification could not be delivered. See the step log for details.",

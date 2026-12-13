@@ -34,6 +34,7 @@ from security.constants import (
 from security.issues.models import SyncResult
 from security.notifications.card import build_message_payload, build_security_card
 from security.notifications.links import NotificationLinks
+from security.trackers.base import Tracker
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +42,9 @@ logger = logging.getLogger(__name__)
 class NotificationSender:
     """Sends a single Adaptive Card summarizing a sync run to Microsoft Teams."""
 
-    def __init__(self, config: SecurityConfig) -> None:
+    def __init__(self, config: SecurityConfig, tracker: Tracker) -> None:
         self.config = config
+        self.tracker = tracker
         self.webhook_url = config.teams_webhook_url
 
     def notify(self, result: SyncResult, *, dry_run: bool) -> bool:
@@ -96,6 +98,7 @@ class NotificationSender:
             repo=self.config.repo,
             server_url=self.config.github_server_url,
             run_id=self.config.github_run_id,
+            repo_url=self.tracker.open_items_url(self.config.repo),
         )
         payload = build_message_payload(self._build_card(result, links))
 
@@ -128,6 +131,7 @@ class NotificationSender:
             posture=result.open_child_issues_by_severity,
             min_severity=self.config.min_severity,
             issue_cap=issue_cap,
+            issue_url=self.tracker.issue_url,
         )
 
     @staticmethod

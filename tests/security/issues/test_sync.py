@@ -35,7 +35,6 @@ from security.issues.sync import (
     _ensure_child_linked_to_parent,
     _flush_parent_body_updates,
     _handle_new_child_issue,
-    _init_priority_sync,
     _log_sync_summary,
     _maybe_reopen_child,
     _meets_min_severity,
@@ -120,16 +119,18 @@ def _make_alert_context(**overrides: Any) -> AlertContext:
     return AlertContext(**defaults)
 
 
-def _patch_gh_calls(mocker: MockerFixture) -> Any:
-    """Patch the GitHub CLI wrappers used by ``ensure_issue`` and return the body-edit mock."""
-    mocker.patch("security.issues.sync.gh_issue_create", return_value=999)
-    mocker.patch("security.issues.sync.gh_issue_edit_title", return_value=True)
-    mocker.patch("security.issues.sync.gh_issue_get_sub_issue_numbers", return_value=set())
-    mocker.patch("security.issues.sync.gh_issue_add_sub_issue_by_number", return_value=True)
-    return mocker.patch("security.issues.sync.gh_issue_edit_body", return_value=True)
+def _patch_gh_calls(tracker: MockType) -> Any:
+    """Make the tracker writes ``ensure_issue`` uses succeed and return the body-edit mock."""
+    tracker.create.return_value = 999
+    tracker.set_title.return_value = True
+    tracker.get_children.return_value = set()
+    tracker.link_child.return_value = True
+    tracker.set_body.return_value = True
+    return tracker.set_body
 
 
 def _make_sync_context(
+    tracker: MockType,
     issues: dict[int, Issue] | None = None,
     issue_index: IssueIndex | None = None,
     *,
@@ -142,6 +143,7 @@ def _make_sync_context(
     if issue_index is None:
         issue_index = build_issue_index(issues)
     return SyncContext(
+        tracker=tracker,
         issues=issues,
         issue_index=issue_index,
         dry_run=dry_run,
@@ -421,13 +423,13 @@ def test_resolve_matches_does_not_reuse_another_open_owner(
 def test_sync_shared_hash_repeat_and_reorder_has_no_replacements(
     collision_alerts: tuple[Alert, Alert],
     collision_issue_writes: dict[str, MockType],
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, tracker: MockType,
 ) -> None:
     for alert in collision_alerts:
         alert.metadata.severity = "high"
     alerts = {1: collision_alerts[0], 2: collision_alerts[1]}
     issues: dict[int, Issue] = {}
-    created = sync_alerts_and_issues(alerts, issues)
+    created = sync_alerts_and_issues(tracker, alerts, issues)
     assert ["new", "new"] == [change.state for change in created.issue_changes]
     original_children = {
         number: copy.deepcopy(issue)
@@ -438,8 +440,8 @@ def test_sync_shared_hash_repeat_and_reorder_has_no_replacements(
         write.reset_mock()
 
     with caplog.at_level(logging.INFO):
-        repeated = sync_alerts_and_issues(alerts, issues)
-        reordered = sync_alerts_and_issues(dict(reversed(list(alerts.items()))), dict(reversed(list(issues.items()))))
+        repeated = sync_alerts_and_issues(tracker, alerts, issues)
+        reordered = sync_alerts_and_issues(tracker, dict(reversed(list(alerts.items()))), dict(reversed(list(issues.items()))))
 
     assert [] == repeated.issue_changes == reordered.issue_changes
     assert {"high": 2} == reordered.open_child_issues_by_severity
@@ -458,7 +460,7 @@ def test_sync_shared_hash_repeat_and_reorder_has_no_replacements(
 def test_sync_parent_body_is_stable_across_initial_order_and_reordered_repeat(
     collision_alerts: tuple[Alert, Alert],
     collision_issue_writes: dict[str, MockType],
-    reverse: bool,
+    reverse: bool, tracker: MockType,
 ) -> None:
     first, second = collision_alerts
     first.metadata.severity = second.metadata.severity = "high"
@@ -468,7 +470,7 @@ def test_sync_parent_body_is_stable_across_initial_order_and_reordered_repeat(
     if reverse:
         alerts = dict(reversed(list(alerts.items())))
     issues: dict[int, Issue] = {}
-    sync_alerts_and_issues(alerts, issues)
+    sync_alerts_and_issues(tracker, alerts, issues)
 
     parent = next(issue for issue in issues.values() if load_secmeta(issue.body).get("type") == "parent")
     expected_body = min(build_parent_issue_body(alert) for alert in alerts.values())
@@ -477,7 +479,7 @@ def test_sync_parent_body_is_stable_across_initial_order_and_reordered_repeat(
     for write in collision_issue_writes.values():
         write.reset_mock()
 
-    result = sync_alerts_and_issues(
+    result = sync_alerts_and_issues(tracker, 
         dict(reversed(list(alerts.items()))),
         dict(reversed(list(issues.items()))),
     )
@@ -490,7 +492,7 @@ def test_sync_parent_body_is_stable_across_initial_order_and_reordered_repeat(
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_sync_parent_uses_highest_eligible_severity(
-    pipeline_alert: Alert, collision_issue_writes: dict[str, MockType], reverse: bool
+    pipeline_alert: Alert, collision_issue_writes: dict[str, MockType], reverse: bool, tracker: MockType
 ) -> None:
     high = pipeline_alert
     high.metadata.severity = "high"
@@ -504,7 +506,7 @@ def test_sync_parent_uses_highest_eligible_severity(
         alerts = dict(reversed(list(alerts.items())))
     issues: dict[int, Issue] = {}
 
-    sync_alerts_and_issues(alerts, issues, min_severity="high")
+    sync_alerts_and_issues(tracker, alerts, issues, min_severity="high")
 
     parent = next(issue for issue in issues.values() if load_secmeta(issue.body).get("type") == "parent")
     assert build_parent_issue_body(critical) == parent.body
@@ -518,7 +520,7 @@ def test_sync_parent_uses_highest_eligible_severity(
 
 @pytest.mark.parametrize("collision_alerts", ["pipeline"], indirect=True)
 def test_sync_unresolved_alerts_cannot_supply_parent_content(
-    collision_alerts: tuple[Alert, Alert], collision_issue_writes: dict[str, MockType]
+    collision_alerts: tuple[Alert, Alert], collision_issue_writes: dict[str, MockType], tracker: MockType
 ) -> None:
     first, second = collision_alerts
     first.metadata.severity = second.metadata.severity = "critical"
@@ -531,7 +533,7 @@ def test_sync_unresolved_alerts_cannot_supply_parent_content(
     first.alert_details.message = "Changed first step with ambiguous ownership."
     second.alert_details.message = "Changed second step with ambiguous ownership."
 
-    sync_alerts_and_issues({1: proven, 2: first, 3: second}, issues, min_severity="high")
+    sync_alerts_and_issues(tracker, {1: proven, 2: first, 3: second}, issues, min_severity="high")
 
     parent = next(issue for issue in issues.values() if load_secmeta(issue.body).get("type") == "parent")
     assert build_parent_issue_body(proven) == parent.body
@@ -546,7 +548,7 @@ def test_sync_shared_hash_ambiguous_update_protects_candidates(
     collision_issue_writes: dict[str, MockType],
     caplog: pytest.LogCaptureFixture,
     dry_run: bool,
-    min_severity: str,
+    min_severity: str, tracker: MockType,
 ) -> None:
     first, second = collision_alerts
     children = {
@@ -572,7 +574,7 @@ def test_sync_shared_hash_ambiguous_update_protects_candidates(
     )
 
     with caplog.at_level(logging.WARNING):
-        result = sync_alerts_and_issues(
+        result = sync_alerts_and_issues(tracker, 
             {1: first, 2: second, 3: unrelated}, children, dry_run=dry_run, min_severity=min_severity
         )
 
@@ -658,41 +660,42 @@ def test_find_parent_not_found() -> None:
 # =====================================================================
 
 
-def test_reopen_parent_none(mocker: MockerFixture) -> None:
+def test_reopen_parent_none(mocker: MockerFixture, tracker: MockType) -> None:
     """No-op when parent_issue is None - no gh call is made."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_state")
-    maybe_reopen_parent_issue(
+    mock_edit = tracker.set_state
+    maybe_reopen_parent_issue(tracker, 
         "org/repo", None, rule_id="R1", dry_run=False, stats=SyncStats(),
     )
     mock_edit.assert_not_called()
 
 
-def test_reopen_parent_already_open() -> None:
+def test_reopen_parent_already_open(tracker: MockType) -> None:
     """No-op when parent is already open."""
     parent = Issue(number=1, state="open", title="P", body="b")
-    maybe_reopen_parent_issue(
+    maybe_reopen_parent_issue(tracker, 
         "org/repo", parent, rule_id="R1", dry_run=False, stats=SyncStats(),
     )
     assert parent.state == "open"
 
 
-def test_reopen_parent_dry_run() -> None:
+def test_reopen_parent_dry_run(tracker: MockType) -> None:
     """In dry-run mode, sets state to open without calling gh and bumps severity."""
     parent = Issue(number=1, state="closed", title="P", body="b")
     stats = SyncStats()
-    maybe_reopen_parent_issue(
+    maybe_reopen_parent_issue(tracker, 
         "org/repo", parent, rule_id="R1", dry_run=True, stats=stats, severity="high",
     )
     assert parent.state == "open"
     assert {"high": 1} == stats.parents_reopened_by_severity
 
 
-def test_reopen_parent_real(mocker: MockerFixture) -> None:
+def test_reopen_parent_real(mocker: MockerFixture, tracker: MockType) -> None:
     """Non-dry-run reopens issue via state edit and bumps severity."""
-    mock_edit_state = mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
+    mock_edit_state = tracker.set_state
     parent = Issue(number=1, state="closed", title="P", body="b")
     stats = SyncStats()
-    maybe_reopen_parent_issue(
+    maybe_reopen_parent_issue(tracker, 
         "org/repo", parent, rule_id="R1", dry_run=False, stats=stats, severity="high",
     )
     assert parent.state == "open"
@@ -700,23 +703,23 @@ def test_reopen_parent_real(mocker: MockerFixture) -> None:
     assert {"high": 1} == stats.parents_reopened_by_severity
 
 
-def test_reopen_parent_severity_falls_back_to_secmeta(mocker: MockerFixture) -> None:
+def test_reopen_parent_severity_falls_back_to_secmeta(mocker: MockerFixture, tracker: MockType) -> None:
     """When severity isn't passed (blank), falls back to the parent's own secmeta severity."""
-    mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
     parent = _issue_with_secmeta(1, {"type": "parent", "rule_id": "R1", "severity": "critical"}, state="closed")
     stats = SyncStats()
-    maybe_reopen_parent_issue(
+    maybe_reopen_parent_issue(tracker, 
         "org/repo", parent, rule_id="R1", dry_run=False, stats=stats, severity="",
     )
     assert {"critical": 1} == stats.parents_reopened_by_severity
 
 
-def test_reopen_parent_gh_failure(mocker: MockerFixture) -> None:
+def test_reopen_parent_gh_failure(mocker: MockerFixture, tracker: MockType) -> None:
     """If gh_issue_edit_state fails, state stays closed and no severity is bumped."""
-    mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=False)
+    tracker.set_state.return_value = False
     parent = Issue(number=1, state="closed", title="P", body="b")
     stats = SyncStats()
-    maybe_reopen_parent_issue(
+    maybe_reopen_parent_issue(tracker, 
         "org/repo", parent, rule_id="R1", dry_run=False, stats=stats, severity="high",
     )
     assert parent.state == "closed"
@@ -805,21 +808,21 @@ def test_merge_strips_legacy_secmeta_keys() -> None:
 # =====================================================================
 
 
-def test_reopen_child_open_issue() -> None:
+def test_reopen_child_open_issue(tracker: MockType) -> None:
     """Returns False for an already-open issue."""
     issue = Issue(number=1, state="open", title="T", body="b")
     ctx = _make_alert_context()
-    sync = _make_sync_context()
+    sync = _make_sync_context(tracker)
     assert _maybe_reopen_child(ctx=ctx, sync=sync, child_issue=issue, parent_issue=None) is False
 
 
-def test_reopen_child_dry_run() -> None:
+def test_reopen_child_dry_run(tracker: MockType) -> None:
     """Dry-run marks reopened=True, appends notification, and bumps severity."""
     body = render_secmeta({"type": "child", "category": "sast"}) + "\nbody"
     issue = Issue(number=1, state="closed", title="T", body=body)
     ctx = _make_alert_context()
     issue_changes: list[IssueChange] = []
-    sync = _make_sync_context(dry_run=True, issue_changes=issue_changes)
+    sync = _make_sync_context(tracker, dry_run=True, issue_changes=issue_changes)
     result = _maybe_reopen_child(ctx=ctx, sync=sync, child_issue=issue, parent_issue=None)
     assert result is True
     assert len(issue_changes) == 1
@@ -827,14 +830,15 @@ def test_reopen_child_dry_run() -> None:
     assert {"high": 1} == sync.stats.children_reopened_by_severity
 
 
-def test_reopen_child_real(mocker: MockerFixture) -> None:
+def test_reopen_child_real(mocker: MockerFixture, tracker: MockType) -> None:
     """Non-dry-run calls gh_issue_edit_state, appends notification, and bumps severity."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
+    mock_edit = tracker.set_state
     body = render_secmeta({"type": "child", "category": "sast"}) + "\nbody"
     issue = Issue(number=5, state="closed", title="T", body=body)
     ctx = _make_alert_context()
     issue_changes: list[IssueChange] = []
-    sync = _make_sync_context(issue_changes=issue_changes)
+    sync = _make_sync_context(tracker, issue_changes=issue_changes)
     result = _maybe_reopen_child(ctx=ctx, sync=sync, child_issue=issue, parent_issue=None)
     assert result is True
     assert len(issue_changes) == 1
@@ -842,48 +846,48 @@ def test_reopen_child_real(mocker: MockerFixture) -> None:
     assert {"high": 1} == sync.stats.children_reopened_by_severity
 
 
-def test_reopen_child_cascades_to_parent(mocker: MockerFixture) -> None:
+def test_reopen_child_cascades_to_parent(mocker: MockerFixture, tracker: MockType) -> None:
     """Reopening child also reopens the closed parent (dry-run)."""
-    mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
     body = render_secmeta({"type": "child"}) + "\nbody"
     issue = Issue(number=5, state="closed", title="T", body=body)
     parent = Issue(number=1, state="closed", title="P", body="pb")
     ctx = _make_alert_context()
-    sync = _make_sync_context(dry_run=True)
+    sync = _make_sync_context(tracker, dry_run=True)
     _maybe_reopen_child(ctx=ctx, sync=sync, child_issue=issue, parent_issue=parent)
     assert parent.state == "open"
 
 
-def test_reopen_child_dry_run_updates_state() -> None:
+def test_reopen_child_dry_run_updates_state(tracker: MockType) -> None:
     """Dry-run reopen sets issue.state to 'open' in memory."""
     body = render_secmeta({"type": "child"}) + "\nbody"
     issue = Issue(number=1, state="closed", title="T", body=body)
     ctx = _make_alert_context()
-    sync = _make_sync_context(dry_run=True)
+    sync = _make_sync_context(tracker, dry_run=True)
     _maybe_reopen_child(ctx=ctx, sync=sync, child_issue=issue, parent_issue=None)
     assert "open" == issue.state
 
 
-def test_reopen_child_real_updates_state(mocker: MockerFixture) -> None:
+def test_reopen_child_real_updates_state(mocker: MockerFixture, tracker: MockType) -> None:
     """Non-dry-run reopen sets issue.state to 'open' in memory."""
-    mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
     body = render_secmeta({"type": "child"}) + "\nbody"
     issue = Issue(number=5, state="closed", title="T", body=body)
     ctx = _make_alert_context()
-    sync = _make_sync_context()
+    sync = _make_sync_context(tracker)
     _maybe_reopen_child(ctx=ctx, sync=sync, child_issue=issue, parent_issue=None)
     assert "open" == issue.state
 
 
 # _maybe_reopen_child waiver labels
 
-def test_reopen_child_leaves_waiver_labels_untouched(mocker: MockerFixture) -> None:
+def test_reopen_child_leaves_waiver_labels_untouched(mocker: MockerFixture, tracker: MockType) -> None:
     """Reopening a child issue does not add or remove human-owned waiver labels."""
-    mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
     body = render_secmeta({"type": "child", "category": "sast"}) + "\nbody"
     issue = Issue(number=5, state="closed", title="T", body=body, labels=["scope:security", "sec:suppression"])
     ctx = _make_alert_context()
-    sync = _make_sync_context()
+    sync = _make_sync_context(tracker)
     result = _maybe_reopen_child(ctx=ctx, sync=sync, child_issue=issue, parent_issue=None)
     assert result is True
     assert "sec:suppression" in issue.labels
@@ -894,19 +898,20 @@ def test_reopen_child_leaves_waiver_labels_untouched(mocker: MockerFixture) -> N
 # =====================================================================
 
 
-def test_rebuild_body_changed(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_rebuild_body_changed(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """When body changes, gh_issue_edit_body is called and severity is bumped."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_body", return_value=True)
+    tracker.set_body.return_value = True
+    mock_edit = tracker.set_body
     issue = Issue(number=1, state="open", title="T", body="old body")
     ctx = _make_alert_context(alert=sast_alert)
-    sync = _make_sync_context()
+    sync = _make_sync_context(tracker)
     secmeta = {"schema": "1", "type": "child", "fingerprint": "fp1"}
     _rebuild_and_apply_child_body(ctx=ctx, sync=sync, child_issue=issue, secmeta=secmeta)
     mock_edit.assert_called_once()
     assert {"high": 1} == sync.stats.children_body_updated_by_severity
 
 
-def test_rebuild_body_unchanged(sast_alert: Alert) -> None:
+def test_rebuild_body_unchanged(sast_alert: Alert, tracker: MockType) -> None:
     """When body is identical, no API call is made."""
     from security.issues.builder import build_child_issue_body
 
@@ -915,16 +920,16 @@ def test_rebuild_body_unchanged(sast_alert: Alert) -> None:
     body = render_secmeta(secmeta) + "\n\n" + human_body
     issue = Issue(number=1, state="open", title="T", body=body)
     ctx = _make_alert_context(alert=sast_alert)
-    sync = _make_sync_context()
+    sync = _make_sync_context(tracker)
     _rebuild_and_apply_child_body(ctx=ctx, sync=sync, child_issue=issue, secmeta=secmeta)
     assert {} == sync.stats.children_body_updated_by_severity
 
 
-def test_rebuild_body_dry_run(sast_alert: Alert) -> None:
+def test_rebuild_body_dry_run(sast_alert: Alert, tracker: MockType) -> None:
     """In dry-run mode, body is not written via API but severity is bumped."""
     issue = Issue(number=1, state="open", title="T", body="old body")
     ctx = _make_alert_context(alert=sast_alert)
-    sync = _make_sync_context(dry_run=True)
+    sync = _make_sync_context(tracker, dry_run=True)
     secmeta = {"schema": "1", "type": "child", "fingerprint": "fp1"}
     _rebuild_and_apply_child_body(ctx=ctx, sync=sync, child_issue=issue, secmeta=secmeta)
     assert {"high": 1} == sync.stats.children_body_updated_by_severity
@@ -935,14 +940,15 @@ def test_rebuild_body_dry_run(sast_alert: Alert) -> None:
 # =====================================================================
 
 
-def test_sync_title_drift_corrected(mocker: MockerFixture) -> None:
+def test_sync_title_drift_corrected(mocker: MockerFixture, tracker: MockType) -> None:
     """A legacy title gains its ordinal once during normal sync."""
-    mock_title = mocker.patch("security.issues.sync.gh_issue_edit_title", return_value=True)
+    tracker.set_title.return_value = True
+    mock_title = tracker.set_title
     issue = Issue(
         number=1, state="open", title="[SEC:HIGH][FP=abcdef12] Test finding description", body="b"
     )
     ctx = _make_alert_context(identity_key="abcdef123456_2")
-    sync = _make_sync_context()
+    sync = _make_sync_context(tracker)
     _sync_child_title(ctx=ctx, sync=sync, child_issue=issue)
     _sync_child_title(ctx=ctx, sync=sync, child_issue=issue)
 
@@ -952,23 +958,44 @@ def test_sync_title_drift_corrected(mocker: MockerFixture) -> None:
     assert 1 == sync.stats.children_title_updated
 
 
-def test_sync_title_already_correct(mocker: MockerFixture) -> None:
+def test_sync_title_already_correct(mocker: MockerFixture, tracker: MockType) -> None:
     """Title is not updated when it matches the expected format."""
-    mock_title = mocker.patch("security.issues.sync.gh_issue_edit_title", return_value=True)
+    tracker.set_title.return_value = True
+    mock_title = tracker.set_title
     title = build_issue_title("Test finding description", "fp_test_123", "high")
     issue = Issue(number=1, state="open", title=title, body="b")
     ctx = _make_alert_context(rule_name="sast", rule_id="CVE-2026-1234", identity_key="fp_test_123")
-    sync = _make_sync_context()
+    sync = _make_sync_context(tracker)
     _sync_child_title(ctx=ctx, sync=sync, child_issue=issue)
     mock_title.assert_not_called()
 
 
-def test_sync_title_dry_run(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
+def test_sync_title_comparison_goes_through_the_tracker(tracker: MockType) -> None:
+    """A stored title the tracker normalizes to the expected one is not rewritten."""
+    tracker.comparable_title.side_effect = lambda title: title.strip()
+    title = build_issue_title("Test finding description", "fp_test_123", "high")
+    issue = Issue(number=1, state="open", title=f"{title} ", body="b")
+    ctx = _make_alert_context(rule_name="sast", rule_id="CVE-2026-1234", identity_key="fp_test_123")
+    _sync_child_title(ctx=ctx, sync=_make_sync_context(tracker), child_issue=issue)
+    tracker.set_title.assert_not_called()
+
+
+def test_sync_body_comparison_goes_through_the_tracker(tracker: MockType, sast_alert: Alert) -> None:
+    """A stored body the tracker normalizes to the rendered one is not rewritten."""
+    tracker.comparable_body.side_effect = lambda body: body.rstrip()
+    secmeta = {"type": "child", "fingerprint": "fp_test_123", "repo": "test-org/test-repo"}
+    rendered = render_secmeta(secmeta) + "\n\n" + build_child_issue_body(sast_alert)
+    issue = Issue(number=1, state="open", title="t", body=rendered + "\n")
+    ctx = _make_alert_context(alert=sast_alert, identity_key="fp_test_123")
+    _rebuild_and_apply_child_body(ctx=ctx, sync=_make_sync_context(tracker), child_issue=issue, secmeta=secmeta)
+    tracker.set_body.assert_not_called()
+
+def test_sync_title_dry_run(mocker: MockerFixture, caplog: pytest.LogCaptureFixture, tracker: MockType) -> None:
     """Dry-run mode logs instead of calling gh."""
-    mock_title = mocker.patch("security.issues.sync.gh_issue_edit_title")
+    mock_title = tracker.set_title
     issue = Issue(number=1, state="open", title="Wrong", body="b")
     ctx = _make_alert_context(identity_key="abcdef123456_2")
-    sync = _make_sync_context(dry_run=True)
+    sync = _make_sync_context(tracker, dry_run=True)
     with caplog.at_level(logging.DEBUG):
         _sync_child_title(ctx=ctx, sync=sync, child_issue=issue)
 
@@ -983,13 +1010,14 @@ def test_sync_title_dry_run(mocker: MockerFixture, caplog: pytest.LogCaptureFixt
 # =====================================================================
 
 
-def test_handle_new_child_creates_issue(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_handle_new_child_creates_issue(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """Creates a new issue, registers it in the issue_index, and bumps severity."""
-    mock_create = mocker.patch("security.issues.sync.gh_issue_create", return_value=42)
+    tracker.create.return_value = 42
+    mock_create = tracker.create
     ctx = _make_alert_context(alert=sast_alert, rule_name="sast")
     issues: dict[int, Issue] = {}
     issue_index = IssueIndex(child_by_identity_key={}, parent_by_rule_id={})
-    sync = _make_sync_context(issues=issues, issue_index=issue_index, issue_changes=[])
+    sync = _make_sync_context(tracker, issues=issues, issue_index=issue_index, issue_changes=[])
     _handle_new_child_issue(ctx=ctx, sync=sync, parent_issue=None)
     mock_create.assert_called_once()
     assert 42 in issues
@@ -999,11 +1027,12 @@ def test_handle_new_child_creates_issue(mocker: MockerFixture, sast_alert: Alert
     assert {"high": 1} == sync.stats.children_created_by_severity
 
 
-def test_handle_new_child_persists_both_identity_keys(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_handle_new_child_persists_both_identity_keys(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """A created child carries both secmeta keys, so the next run needs no body rewrite."""
-    mock_create = mocker.patch("security.issues.sync.gh_issue_create", return_value=42)
+    tracker.create.return_value = 42
+    mock_create = tracker.create
     ctx = _make_alert_context(alert=sast_alert, rule_name="sast")
-    sync = _make_sync_context(issue_index=IssueIndex(child_by_identity_key={}, parent_by_rule_id={}))
+    sync = _make_sync_context(tracker, issue_index=IssueIndex(child_by_identity_key={}, parent_by_rule_id={}))
 
     _handle_new_child_issue(ctx=ctx, sync=sync, parent_issue=None)
 
@@ -1012,11 +1041,11 @@ def test_handle_new_child_persists_both_identity_keys(mocker: MockerFixture, sas
     assert ctx.alert_hash == secmeta["alert_hash"]
 
 
-def test_handle_new_child_indexes_under_both_keys(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_handle_new_child_indexes_under_both_keys(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """The created issue is enumerated and reachable from both lookup maps."""
-    mocker.patch("security.issues.sync.gh_issue_create", return_value=42)
+    tracker.create.return_value = 42
     ctx = _make_alert_context(alert=sast_alert, rule_name="sast")
-    sync = _make_sync_context(issue_index=IssueIndex(child_by_identity_key={}, parent_by_rule_id={}))
+    sync = _make_sync_context(tracker, issue_index=IssueIndex(child_by_identity_key={}, parent_by_rule_id={}))
 
     _handle_new_child_issue(ctx=ctx, sync=sync, parent_issue=None)
 
@@ -1025,20 +1054,20 @@ def test_handle_new_child_indexes_under_both_keys(mocker: MockerFixture, sast_al
     assert [42] == [issue.number for issue in sync.issue_index.children]
 
 
-def test_handle_new_child_dry_run(sast_alert: Alert) -> None:
+def test_handle_new_child_dry_run(sast_alert: Alert, tracker: MockType) -> None:
     """Dry-run does not call gh_issue_create but records notification."""
     ctx = _make_alert_context(alert=sast_alert)
     issue_changes: list[IssueChange] = []
-    sync = _make_sync_context(dry_run=True, issue_changes=issue_changes)
+    sync = _make_sync_context(tracker, dry_run=True, issue_changes=issue_changes)
     _handle_new_child_issue(ctx=ctx, sync=sync, parent_issue=None)
     assert len(issue_changes) == 1
     assert issue_changes[0].issue_number == 0
 
 
-def test_handle_new_child_dry_run_indexes_the_issue_for_posture(sast_alert: Alert) -> None:
+def test_handle_new_child_dry_run_indexes_the_issue_for_posture(sast_alert: Alert, tracker: MockType) -> None:
     """Dry-run must index the issue too, or the posture footer understates open findings."""
     ctx = _make_alert_context(alert=sast_alert)
-    sync = _make_sync_context(dry_run=True, issue_changes=[])
+    sync = _make_sync_context(tracker, dry_run=True, issue_changes=[])
 
     _handle_new_child_issue(ctx=ctx, sync=sync, parent_issue=None)
 
@@ -1046,47 +1075,48 @@ def test_handle_new_child_dry_run_indexes_the_issue_for_posture(sast_alert: Aler
     assert {"high": 1} == _count_open_child_issues_by_severity(sync.issue_index)
 
 
-def test_handle_new_child_dry_run_with_parent_increments_created(sast_alert: Alert) -> None:
+def test_handle_new_child_dry_run_with_parent_increments_created(sast_alert: Alert, tracker: MockType) -> None:
     """Dry-run with a parent still bumps children_created (no API-backed link is attempted)."""
     parent = Issue(number=7, state="open", title="P", body="pb")
     ctx = _make_alert_context(alert=sast_alert)
     issue_changes: list[IssueChange] = []
-    sync = _make_sync_context(dry_run=True, issue_changes=issue_changes)
+    sync = _make_sync_context(tracker, dry_run=True, issue_changes=issue_changes)
     _handle_new_child_issue(ctx=ctx, sync=sync, parent_issue=parent)
     assert 1 == sync.stats.children_created
     assert {"high": 1} == sync.stats.children_created_by_severity
 
 
-def test_handle_new_child_links_to_parent(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_handle_new_child_links_to_parent(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """When a parent issue exists and the link succeeds, the child is linked as a sub-issue."""
-    mocker.patch("security.issues.sync.gh_issue_create", return_value=42)
-    mock_sub = mocker.patch("security.issues.sync.gh_issue_add_sub_issue_by_number", return_value=True)
+    tracker.create.return_value = 42
+    tracker.link_child.return_value = True
+    mock_sub = tracker.link_child
     parent = Issue(number=1, state="open", title="P", body="pb")
     ctx = _make_alert_context(alert=sast_alert)
-    sync = _make_sync_context(issue_changes=[])
+    sync = _make_sync_context(tracker, issue_changes=[])
     _handle_new_child_issue(ctx=ctx, sync=sync, parent_issue=parent)
     mock_sub.assert_called_once_with("test-org/test-repo", 1, 42)
 
 
 def test_handle_new_child_link_failure_logs_warning(
-    mocker: MockerFixture, sast_alert: Alert, caplog: pytest.LogCaptureFixture,
+    mocker: MockerFixture, sast_alert: Alert, caplog: pytest.LogCaptureFixture, tracker: MockType,
 ) -> None:
     """When linking a newly created child to its parent fails, a warning is logged."""
-    mocker.patch("security.issues.sync.gh_issue_create", return_value=42)
-    mocker.patch("security.issues.sync.gh_issue_add_sub_issue_by_number", return_value=False)
+    tracker.create.return_value = 42
+    tracker.link_child.return_value = False
     parent = Issue(number=1, state="open", title="P", body="pb")
     ctx = _make_alert_context(alert=sast_alert)
-    sync = _make_sync_context(issue_changes=[])
+    sync = _make_sync_context(tracker, issue_changes=[])
     with caplog.at_level(logging.WARNING):
         _handle_new_child_issue(ctx=ctx, sync=sync, parent_issue=parent)
     assert any("Failed to link" in r.message for r in caplog.records)
 
 
-def test_handle_new_child_create_fails(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_handle_new_child_create_fails(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """If gh_issue_create returns None, no crash and no issue_index update."""
-    mocker.patch("security.issues.sync.gh_issue_create", return_value=None)
+    tracker.create.return_value = None
     ctx = _make_alert_context(alert=sast_alert)
-    sync = _make_sync_context(issue_changes=[])
+    sync = _make_sync_context(tracker, issue_changes=[])
     _handle_new_child_issue(ctx=ctx, sync=sync, parent_issue=None)
     assert ctx.identity_key not in sync.issue_index.child_by_identity_key
 
@@ -1096,27 +1126,28 @@ def test_handle_new_child_create_fails(mocker: MockerFixture, sast_alert: Alert)
 # =====================================================================
 
 
-def test_ensure_child_linked_already_linked(mocker: MockerFixture) -> None:
+def test_ensure_child_linked_already_linked(mocker: MockerFixture, tracker: MockType) -> None:
     """No-op when the child is already in the parent's sub-issues."""
-    mocker.patch("security.issues.sync.gh_issue_get_sub_issue_numbers", return_value={5})
-    mock_add = mocker.patch("security.issues.sync.gh_issue_add_sub_issue_by_number")
+    tracker.get_children.return_value = {5}
+    mock_add = tracker.link_child
     parent = Issue(number=1, state="open", title="P", body="pb")
     child = Issue(number=5, state="open", title="C", body="cb")
     ctx = _make_alert_context()
-    sync = _make_sync_context()
+    sync = _make_sync_context(tracker)
     _ensure_child_linked_to_parent(ctx=ctx, sync=sync, child_issue=child, parent_issue=parent)
     mock_add.assert_not_called()
     assert 0 == sync.stats.children_relinked
 
 
-def test_ensure_child_linked_missing_adds_link(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
+def test_ensure_child_linked_missing_adds_link(mocker: MockerFixture, caplog: pytest.LogCaptureFixture, tracker: MockType) -> None:
     """Adds the sub-issue link when the child is missing from the parent, logs, and counts the relink."""
-    mocker.patch("security.issues.sync.gh_issue_get_sub_issue_numbers", return_value=set())
-    mock_add = mocker.patch("security.issues.sync.gh_issue_add_sub_issue_by_number", return_value=True)
+    tracker.get_children.return_value = set()
+    tracker.link_child.return_value = True
+    mock_add = tracker.link_child
     parent = Issue(number=1, state="open", title="P", body="pb")
     child = Issue(number=5, state="open", title="C", body="cb")
     ctx = _make_alert_context()
-    sync = _make_sync_context()
+    sync = _make_sync_context(tracker)
     with caplog.at_level(logging.INFO):
         _ensure_child_linked_to_parent(ctx=ctx, sync=sync, child_issue=child, parent_issue=parent)
     mock_add.assert_called_once_with("test-org/test-repo", 1, 5)
@@ -1124,14 +1155,14 @@ def test_ensure_child_linked_missing_adds_link(mocker: MockerFixture, caplog: py
     assert any("Relinked child issue #5 to parent #1" in r.message for r in caplog.records)
 
 
-def test_ensure_child_linked_missing_dry_run(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
+def test_ensure_child_linked_missing_dry_run(mocker: MockerFixture, caplog: pytest.LogCaptureFixture, tracker: MockType) -> None:
     """In dry-run mode logs intent, counts the relink, without calling the add-sub-issue API."""
-    mocker.patch("security.issues.sync.gh_issue_get_sub_issue_numbers", return_value=set())
-    mock_add = mocker.patch("security.issues.sync.gh_issue_add_sub_issue_by_number")
+    tracker.get_children.return_value = set()
+    mock_add = tracker.link_child
     parent = Issue(number=1, state="open", title="P", body="pb")
     child = Issue(number=5, state="open", title="C", body="cb")
     ctx = _make_alert_context()
-    sync = _make_sync_context(dry_run=True)
+    sync = _make_sync_context(tracker, dry_run=True)
     with caplog.at_level(logging.INFO):
         _ensure_child_linked_to_parent(ctx=ctx, sync=sync, child_issue=child, parent_issue=parent)
     mock_add.assert_not_called()
@@ -1139,29 +1170,30 @@ def test_ensure_child_linked_missing_dry_run(mocker: MockerFixture, caplog: pyte
     assert any("Would relink child issue #5 to parent #1" in r.message for r in caplog.records)
 
 
-def test_ensure_child_linked_cache_populated(mocker: MockerFixture) -> None:
+def test_ensure_child_linked_cache_populated(mocker: MockerFixture, tracker: MockType) -> None:
     """gh_issue_get_sub_issue_numbers is called only once per parent (cached)."""
-    mock_list = mocker.patch("security.issues.sync.gh_issue_get_sub_issue_numbers", return_value={5, 6})
-    mocker.patch("security.issues.sync.gh_issue_add_sub_issue_by_number")
+    tracker.get_children.return_value = {5, 6}
+    mock_list = tracker.get_children
+
     parent = Issue(number=1, state="open", title="P", body="pb")
     child_a = Issue(number=5, state="open", title="A", body="ab")
     child_b = Issue(number=6, state="open", title="B", body="bb")
     ctx_a = _make_alert_context(identity_key="fp_a")
     ctx_b = _make_alert_context(identity_key="fp_b")
-    sync = _make_sync_context()
+    sync = _make_sync_context(tracker)
     _ensure_child_linked_to_parent(ctx=ctx_a, sync=sync, child_issue=child_a, parent_issue=parent)
     _ensure_child_linked_to_parent(ctx=ctx_b, sync=sync, child_issue=child_b, parent_issue=parent)
     mock_list.assert_called_once_with("test-org/test-repo", 1)
 
 
-def test_ensure_child_linked_api_failure_no_cache_update(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
+def test_ensure_child_linked_api_failure_no_cache_update(mocker: MockerFixture, caplog: pytest.LogCaptureFixture, tracker: MockType) -> None:
     """When the API call to add the link fails, the cache and relinked count are not updated, and a warning is logged."""
-    mocker.patch("security.issues.sync.gh_issue_get_sub_issue_numbers", return_value=set())
-    mocker.patch("security.issues.sync.gh_issue_add_sub_issue_by_number", return_value=False)
+    tracker.get_children.return_value = set()
+    tracker.link_child.return_value = False
     parent = Issue(number=1, state="open", title="P", body="pb")
     child = Issue(number=5, state="open", title="C", body="cb")
     ctx = _make_alert_context()
-    sync = _make_sync_context()
+    sync = _make_sync_context(tracker)
     with caplog.at_level(logging.WARNING):
         _ensure_child_linked_to_parent(ctx=ctx, sync=sync, child_issue=child, parent_issue=parent)
     assert 5 not in sync.parent_sub_issues_cache.get(1, set())
@@ -1174,12 +1206,13 @@ def test_ensure_child_linked_api_failure_no_cache_update(mocker: MockerFixture, 
 # =====================================================================
 
 
-def test_ensure_parent_creates_new(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_ensure_parent_creates_new(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """Creates a parent issue when none exists for the rule_id."""
-    mock_create = mocker.patch("security.issues.sync.gh_issue_create", return_value=99)
+    tracker.create.return_value = 99
+    mock_create = tracker.create
     issues: dict[int, Issue] = {}
     issue_index = IssueIndex(child_by_identity_key={}, parent_by_rule_id={})
-    result = ensure_parent_issue(
+    result = ensure_parent_issue(tracker, 
         sast_alert, issues, issue_index, dry_run=False, parent_original_bodies={}, stats=SyncStats(),
     )
     assert result is not None
@@ -1188,12 +1221,12 @@ def test_ensure_parent_creates_new(mocker: MockerFixture, sast_alert: Alert) -> 
     assert sast_alert.metadata.rule_id in issue_index.parent_by_rule_id
 
 
-def test_ensure_parent_dry_run(sast_alert: Alert) -> None:
+def test_ensure_parent_dry_run(sast_alert: Alert, tracker: MockType) -> None:
     """Dry-run returns a placeholder issue, registers it in the issue_index, and bumps severity."""
     issues: dict[int, Issue] = {}
     issue_index = IssueIndex(child_by_identity_key={}, parent_by_rule_id={})
     stats = SyncStats()
-    result = ensure_parent_issue(
+    result = ensure_parent_issue(tracker, 
         sast_alert, issues, issue_index, dry_run=True, parent_original_bodies={}, stats=stats,
     )
     assert 0 == result.number
@@ -1202,7 +1235,7 @@ def test_ensure_parent_dry_run(sast_alert: Alert) -> None:
     assert {"high": 1} == stats.parents_created_by_severity
 
 
-def test_ensure_parent_existing_returns_existing(sast_alert: Alert) -> None:
+def test_ensure_parent_existing_returns_existing(sast_alert: Alert, tracker: MockType) -> None:
     """Returns the existing parent issue if one already exists."""
     parent = _issue_with_secmeta(10, {
         "type": "parent",
@@ -1211,35 +1244,35 @@ def test_ensure_parent_existing_returns_existing(sast_alert: Alert) -> None:
     })
     issues = {10: parent}
     issue_index = build_issue_index(issues)
-    result = ensure_parent_issue(
+    result = ensure_parent_issue(tracker, 
         sast_alert, issues, issue_index, dry_run=True, parent_original_bodies={}, stats=SyncStats(),
     )
     assert result is not None
     assert result.number == 10
 
 
-def test_ensure_parent_no_rule_id() -> None:
+def test_ensure_parent_no_rule_id(tracker: MockType) -> None:
     """Returns None when alert has no rule_id."""
     alert = Alert.from_dict({"metadata": {"rule_id": ""}, "alert_details": {}, "rule_details": {}})
     issues: dict[int, Issue] = {}
     issue_index = IssueIndex(child_by_identity_key={}, parent_by_rule_id={})
-    assert ensure_parent_issue(
+    assert ensure_parent_issue(tracker, 
         alert, issues, issue_index, dry_run=False, parent_original_bodies={}, stats=SyncStats(),
     ) is None
 
 
-def test_ensure_parent_create_fails(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_ensure_parent_create_fails(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """Returns None if gh_issue_create fails."""
-    mocker.patch("security.issues.sync.gh_issue_create", return_value=None)
+    tracker.create.return_value = None
     issues: dict[int, Issue] = {}
     issue_index = IssueIndex(child_by_identity_key={}, parent_by_rule_id={})
-    result = ensure_parent_issue(
+    result = ensure_parent_issue(tracker, 
         sast_alert, issues, issue_index, dry_run=False, parent_original_bodies={}, stats=SyncStats(),
     )
     assert result is None
 
 
-def test_ensure_parent_body_deferred(sast_alert: Alert) -> None:
+def test_ensure_parent_body_deferred(sast_alert: Alert, tracker: MockType) -> None:
     """Parent body update is deferred (snapshot captured in parent_original_bodies)."""
     parent = _issue_with_secmeta(10, {
         "type": "parent",
@@ -1250,14 +1283,14 @@ def test_ensure_parent_body_deferred(sast_alert: Alert) -> None:
     issues = {10: parent}
     issue_index = build_issue_index(issues)
     bods: ParentOriginalBodies = {}
-    ensure_parent_issue(
+    ensure_parent_issue(tracker, 
         sast_alert, issues, issue_index, dry_run=True, parent_original_bodies=bods, stats=SyncStats(),
     )
     assert 10 in bods
     assert bods[10][1] == original_body
 
 
-def test_ensure_parent_strips_legacy_secmeta_keys(sast_alert: Alert) -> None:
+def test_ensure_parent_strips_legacy_secmeta_keys(sast_alert: Alert, tracker: MockType) -> None:
     """Legacy secmeta keys are stripped from rebuilt parent body."""
     parent = _issue_with_secmeta(10, {
         "type": "parent",
@@ -1272,7 +1305,7 @@ def test_ensure_parent_strips_legacy_secmeta_keys(sast_alert: Alert) -> None:
     })
     issues = {10: parent}
     issue_index = build_issue_index(issues)
-    ensure_parent_issue(
+    ensure_parent_issue(tracker, 
         sast_alert, issues, issue_index, dry_run=True, parent_original_bodies={}, stats=SyncStats(),
     )
     rebuilt_secmeta = load_secmeta(parent.body)
@@ -1280,9 +1313,10 @@ def test_ensure_parent_strips_legacy_secmeta_keys(sast_alert: Alert) -> None:
     assert expected_keys == set(rebuilt_secmeta.keys())
 
 
-def test_ensure_parent_title_drift_corrected(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_ensure_parent_title_drift_corrected(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """Title is updated when it drifts from the expected format."""
-    mock_title = mocker.patch("security.issues.sync.gh_issue_edit_title", return_value=True)
+    tracker.set_title.return_value = True
+    mock_title = tracker.set_title
     parent = _issue_with_secmeta(10, {
         "type": "parent",
         "rule_id": sast_alert.metadata.rule_id,
@@ -1292,7 +1326,7 @@ def test_ensure_parent_title_drift_corrected(mocker: MockerFixture, sast_alert: 
     issues = {10: parent}
     issue_index = build_issue_index(issues)
     stats = SyncStats()
-    ensure_parent_issue(
+    ensure_parent_issue(tracker, 
         sast_alert, issues, issue_index, dry_run=False, parent_original_bodies={}, stats=stats,
     )
     mock_title.assert_called_once()
@@ -1300,7 +1334,7 @@ def test_ensure_parent_title_drift_corrected(mocker: MockerFixture, sast_alert: 
     assert {"high": 1} == stats.parents_title_updated_by_severity
 
 
-def test_ensure_parent_title_drift_dry_run(sast_alert: Alert) -> None:
+def test_ensure_parent_title_drift_dry_run(sast_alert: Alert, tracker: MockType) -> None:
     """Dry-run increments parents_title_updated without calling the API."""
     parent = _issue_with_secmeta(10, {
         "type": "parent",
@@ -1311,14 +1345,14 @@ def test_ensure_parent_title_drift_dry_run(sast_alert: Alert) -> None:
     issues = {10: parent}
     issue_index = build_issue_index(issues)
     stats = SyncStats()
-    ensure_parent_issue(
+    ensure_parent_issue(tracker, 
         sast_alert, issues, issue_index, dry_run=True, parent_original_bodies={}, stats=stats,
     )
     assert 1 == stats.parents_title_updated
     assert {"high": 1} == stats.parents_title_updated_by_severity
 
 
-def test_ensure_parent_dry_run_create_not_inflated(sast_alert: Alert) -> None:
+def test_ensure_parent_dry_run_create_not_inflated(sast_alert: Alert, tracker: MockType) -> None:
     """Dry-run counts parent creation once even when same rule_id is processed twice."""
     issues: dict[int, Issue] = {}
     issue_index = IssueIndex(child_by_identity_key={}, parent_by_rule_id={})
@@ -1327,8 +1361,8 @@ def test_ensure_parent_dry_run_create_not_inflated(sast_alert: Alert) -> None:
     kwargs: dict = dict(
         dry_run=True, parent_original_bodies=bods, stats=stats,
     )
-    r1 = ensure_parent_issue(sast_alert, issues, issue_index, **kwargs)
-    r2 = ensure_parent_issue(sast_alert, issues, issue_index, **kwargs)
+    r1 = ensure_parent_issue(tracker, sast_alert, issues, issue_index, **kwargs)
+    r2 = ensure_parent_issue(tracker, sast_alert, issues, issue_index, **kwargs)
     assert 1 == stats.parents_created
     assert r1 is not None
     assert r2 is not None
@@ -1339,39 +1373,40 @@ def test_ensure_parent_dry_run_create_not_inflated(sast_alert: Alert) -> None:
 # =====================================================================
 
 
-def test_flush_writes_changed_bodies(mocker: MockerFixture) -> None:
+def test_flush_writes_changed_bodies(mocker: MockerFixture, tracker: MockType) -> None:
     """Writes body when it has changed and bumps severity from the new secmeta."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_body", return_value=True)
+    tracker.set_body.return_value = True
+    mock_edit = tracker.set_body
     secmeta = render_secmeta({"type": "parent", "rule_id": "R1", "severity": "high"})
     issue = Issue(number=1, state="open", title="T", body=secmeta + "\nnew body")
     bods = {1: ("org/repo", "old body")}
     stats = SyncStats()
-    _flush_parent_body_updates(bods, {1: issue}, dry_run=False, stats=stats)
+    _flush_parent_body_updates(tracker, bods, {1: issue}, dry_run=False, stats=stats)
     mock_edit.assert_called_once_with("org/repo", 1, issue.body)
     assert {"high": 1} == stats.parents_body_updated_by_severity
 
 
-def test_flush_skips_unchanged() -> None:
+def test_flush_skips_unchanged(tracker: MockType) -> None:
     """Does not call API if body is unchanged."""
     issue = Issue(number=1, state="open", title="T", body="same body")
     bods = {1: ("org/repo", "same body")}
-    _flush_parent_body_updates(bods, {1: issue}, dry_run=False, stats=SyncStats())
+    _flush_parent_body_updates(tracker, bods, {1: issue}, dry_run=False, stats=SyncStats())
 
 
-def test_flush_dry_run() -> None:
+def test_flush_dry_run(tracker: MockType) -> None:
     """Dry-run logs instead of calling API but still bumps severity."""
     secmeta = render_secmeta({"type": "parent", "rule_id": "R1", "severity": "high"})
     issue = Issue(number=1, state="open", title="T", body=secmeta + "\nnew body")
     bods = {1: ("org/repo", "old body")}
     stats = SyncStats()
-    _flush_parent_body_updates(bods, {1: issue}, dry_run=True, stats=stats)
+    _flush_parent_body_updates(tracker, bods, {1: issue}, dry_run=True, stats=stats)
     assert {"high": 1} == stats.parents_body_updated_by_severity
 
 
-def test_flush_missing_issue() -> None:
+def test_flush_missing_issue(tracker: MockType) -> None:
     """Skips silently if issue is no longer in the dict."""
     bods = {99: ("org/repo", "old body")}
-    _flush_parent_body_updates(bods, {}, dry_run=False, stats=SyncStats())
+    _flush_parent_body_updates(tracker, bods, {}, dry_run=False, stats=SyncStats())
 
 
 # =====================================================================
@@ -1379,7 +1414,7 @@ def test_flush_missing_issue() -> None:
 # =====================================================================
 
 
-def test_close_resolved_child_no_orphans() -> None:
+def test_close_resolved_child_no_orphans(tracker: MockType) -> None:
     """No closure when all children have matching alerts."""
     child = _issue_with_secmeta(1, {"type": "child", "fingerprint": "fp1"})
     issue_index = build_issue_index({1: child})
@@ -1388,12 +1423,13 @@ def test_close_resolved_child_no_orphans() -> None:
             {"metadata": {"state": "open"}, "alert_details": {"alert_hash": "fp1"}, "rule_details": {}}),
     }
     matched = list(resolve_child_matches(alerts, issue_index).matches.values())
-    _close_resolved_child_issues(issue_index.children, matched, dry_run=False, stats=SyncStats())
+    _close_resolved_child_issues(tracker, issue_index.children, matched, dry_run=False, stats=SyncStats())
 
 
-def test_close_resolved_child_found(mocker: MockerFixture) -> None:
+def test_close_resolved_child_found(mocker: MockerFixture, tracker: MockType) -> None:
     """Closes child issues that have no matching alert, bumps severity and notifies."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
+    mock_edit = tracker.set_state
     child = _issue_with_secmeta(1, {
         "type": "child", "fingerprint": "fp_orphan", "repo": "org/repo", "severity": "high",
         "rule_id": "AVD-PIPELINE-0022",
@@ -1401,7 +1437,7 @@ def test_close_resolved_child_found(mocker: MockerFixture) -> None:
     issue_index = build_issue_index({1: child})
     stats = SyncStats()
     issue_changes: list[IssueChange] = []
-    _close_resolved_child_issues(issue_index.children, [], dry_run=False, stats=stats, issue_changes=issue_changes)
+    _close_resolved_child_issues(tracker, issue_index.children, [], dry_run=False, stats=stats, issue_changes=issue_changes)
     mock_edit.assert_called_once_with("org/repo", 1, "closed")
     assert 1 == stats.children_closed
     assert "closed" == child.state
@@ -1412,16 +1448,16 @@ def test_close_resolved_child_found(mocker: MockerFixture) -> None:
     )] == issue_changes
 
 
-def test_close_resolved_child_dry_run(mocker: MockerFixture) -> None:
+def test_close_resolved_child_dry_run(mocker: MockerFixture, tracker: MockType) -> None:
     """Dry-run: increments stat, marks state and notifies without calling gh."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_state")
+    mock_edit = tracker.set_state
     child = _issue_with_secmeta(1, {
         "type": "child", "fingerprint": "fp_orphan", "repo": "org/repo", "severity": "high",
     })
     issue_index = build_issue_index({1: child})
     stats = SyncStats()
     issue_changes: list[IssueChange] = []
-    _close_resolved_child_issues(issue_index.children, [], dry_run=True, stats=stats, issue_changes=issue_changes)
+    _close_resolved_child_issues(tracker, issue_index.children, [], dry_run=True, stats=stats, issue_changes=issue_changes)
     mock_edit.assert_not_called()
     assert 1 == stats.children_closed
     assert "closed" == child.state
@@ -1429,20 +1465,20 @@ def test_close_resolved_child_dry_run(mocker: MockerFixture) -> None:
     assert ["closed"] == [n.state for n in issue_changes]
 
 
-def test_close_resolved_child_skips_closed_issues() -> None:
+def test_close_resolved_child_skips_closed_issues(tracker: MockType) -> None:
     """Closed child issues are not treated as unmatched."""
     child = _issue_with_secmeta(1, {
         "type": "child", "fingerprint": "fp_orphan", "repo": "org/repo",
     }, state="closed")
     issue_index = build_issue_index({1: child})
     stats = SyncStats()
-    _close_resolved_child_issues(issue_index.children, [], dry_run=False, stats=stats)
+    _close_resolved_child_issues(tracker, issue_index.children, [], dry_run=False, stats=stats)
     assert 0 == stats.children_closed
 
 
-def test_close_resolved_child_matched_via_legacy_hash(mocker: MockerFixture) -> None:
+def test_close_resolved_child_matched_via_legacy_hash(mocker: MockerFixture, tracker: MockType) -> None:
     """A pre-change issue whose stored hash still matches the scan is not closed."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_state")
+    mock_edit = tracker.set_state
     child = _issue_with_secmeta(1, {
         "type": "child", "fingerprint": "hash_old", "repo": "org/repo", "severity": "high",
     })
@@ -1456,14 +1492,15 @@ def test_close_resolved_child_matched_via_legacy_hash(mocker: MockerFixture) -> 
     }
     stats = SyncStats()
     matched = list(resolve_child_matches(alerts, issue_index).matches.values())
-    _close_resolved_child_issues(issue_index.children, matched, dry_run=False, stats=stats)
+    _close_resolved_child_issues(tracker, issue_index.children, matched, dry_run=False, stats=stats)
     mock_edit.assert_not_called()
     assert 0 == stats.children_closed
 
 
-def test_close_resolved_child_reachable_under_both_keys_closes_once(mocker: MockerFixture) -> None:
+def test_close_resolved_child_reachable_under_both_keys_closes_once(mocker: MockerFixture, tracker: MockType) -> None:
     """An issue reachable under both keys is closed once and counted once."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
+    mock_edit = tracker.set_state
     child = _issue_with_secmeta(1, {
         "type": "child", "fingerprint": "fp_orphan", "alert_hash": "hash_orphan",
         "repo": "org/repo", "severity": "high",
@@ -1471,21 +1508,21 @@ def test_close_resolved_child_reachable_under_both_keys_closes_once(mocker: Mock
     issue_index = build_issue_index({1: child})
     stats = SyncStats()
     issue_changes: list[IssueChange] = []
-    _close_resolved_child_issues(issue_index.children, [], dry_run=False, stats=stats, issue_changes=issue_changes)
+    _close_resolved_child_issues(tracker, issue_index.children, [], dry_run=False, stats=stats, issue_changes=issue_changes)
     mock_edit.assert_called_once_with("org/repo", 1, "closed")
     assert 1 == stats.children_closed
     assert 1 == len(issue_changes)
 
 
-def test_close_resolved_child_no_repo_in_secmeta(mocker: MockerFixture) -> None:
+def test_close_resolved_child_no_repo_in_secmeta(mocker: MockerFixture, tracker: MockType) -> None:
     """Skips closure if no repo in secmeta."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_state")
+    mock_edit = tracker.set_state
     child = _issue_with_secmeta(1, {
         "type": "child", "fingerprint": "fp_orphan",
     })
     issue_index = build_issue_index({1: child})
     stats = SyncStats()
-    _close_resolved_child_issues(issue_index.children, [], dry_run=False, stats=stats)
+    _close_resolved_child_issues(tracker, issue_index.children, [], dry_run=False, stats=stats)
     mock_edit.assert_not_called()
     assert 0 == stats.children_closed
 
@@ -1513,9 +1550,10 @@ def test_count_open_child_issues_by_severity() -> None:
 # =====================================================================
 
 
-def test_close_resolved_parent_issue(mocker: MockerFixture) -> None:
+def test_close_resolved_parent_issue(mocker: MockerFixture, tracker: MockType) -> None:
     """Closes an open parent when all known children are closed, and bumps severity."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
+    mock_edit = tracker.set_state
     parent = _issue_with_secmeta(10, {
         "type": "parent", "rule_id": "R1", "repo": "org/repo", "severity": "high",
     })
@@ -1529,16 +1567,17 @@ def test_close_resolved_parent_issue(mocker: MockerFixture) -> None:
     issue_index = build_issue_index(issues)
     stats = SyncStats()
 
-    _close_resolved_parent_issues(issue_index, dry_run=False, stats=stats)
+    _close_resolved_parent_issues(tracker, issue_index, dry_run=False, stats=stats)
 
     mock_edit.assert_called_once_with("org/repo", 10, "closed")
     assert parent.state == "closed"
     assert {"high": 1} == stats.parents_closed_by_severity
 
 
-def test_close_resolved_parent_skips_open_child(mocker: MockerFixture) -> None:
+def test_close_resolved_parent_skips_open_child(mocker: MockerFixture, tracker: MockType) -> None:
     """Leaves the parent open when any child is still open."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
+    mock_edit = tracker.set_state
     parent = _issue_with_secmeta(10, {
         "type": "parent", "rule_id": "R1", "repo": "org/repo",
     })
@@ -1548,15 +1587,16 @@ def test_close_resolved_parent_skips_open_child(mocker: MockerFixture) -> None:
     issues = {10: parent, 11: child}
     issue_index = build_issue_index(issues)
 
-    _close_resolved_parent_issues(issue_index, dry_run=False, stats=SyncStats())
+    _close_resolved_parent_issues(tracker, issue_index, dry_run=False, stats=SyncStats())
 
     mock_edit.assert_not_called()
     assert parent.state == "open"
 
 
-def test_close_resolved_parent_skips_unindexed_open_child(mocker: MockerFixture) -> None:
+def test_close_resolved_parent_skips_unindexed_open_child(mocker: MockerFixture, tracker: MockType) -> None:
     """An open child without lookup keys still prevents parent closure."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
+    mock_edit = tracker.set_state
     parent = _issue_with_secmeta(10, {
         "type": "parent", "rule_id": "R1", "repo": "org/repo",
     })
@@ -1568,7 +1608,7 @@ def test_close_resolved_parent_skips_unindexed_open_child(mocker: MockerFixture)
     }, state="closed")
     issue_index = build_issue_index({10: parent, 11: open_child, 12: closed_child})
 
-    _close_resolved_parent_issues(issue_index, dry_run=False, stats=SyncStats())
+    _close_resolved_parent_issues(tracker, issue_index, dry_run=False, stats=SyncStats())
 
     assert "open" == open_child.state
     assert "open" == parent.state
@@ -1579,27 +1619,27 @@ def test_close_resolved_parent_skips_unindexed_open_child(mocker: MockerFixture)
 # ensure_issue (end-to-end orchestration per alert)
 # =====================================================================
 
-def test_ensure_issue_dry_run(sast_alert: Alert) -> None:
+def test_ensure_issue_dry_run(sast_alert: Alert, tracker: MockType) -> None:
     """Dry-run: no gh calls, notification with issue_number=0."""
     issues: dict[int, Issue] = {}
     issue_index = IssueIndex(child_by_identity_key={}, parent_by_rule_id={})
     issue_changes: list[IssueChange] = []
-    sync = _make_sync_context(issues=issues, issue_index=issue_index, dry_run=True, issue_changes=issue_changes)
+    sync = _make_sync_context(tracker, issues=issues, issue_index=issue_index, dry_run=True, issue_changes=issue_changes)
     ensure_issue(sast_alert, sync, matched_issue=None)
     assert len(issue_changes) == 1
     assert issue_changes[0].issue_number == 0
 
 
-def test_ensure_issue_migrates_pre_change_child_in_place(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_ensure_issue_migrates_pre_change_child_in_place(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """A pre-change child issue is matched via its legacy hash and gains both keys."""
-    mock_body = _patch_gh_calls(mocker)
+    mock_body = _patch_gh_calls(tracker)
     sast_alert.alert_details.identity_key = "fp_stable_0"
     legacy_hash = sast_alert.alert_details.alert_hash
     child = _issue_with_secmeta(7, {
         "type": "child", "fingerprint": legacy_hash, "repo": "test-org/test-repo", "severity": "high",
     })
     issues = {7: child}
-    sync = _make_sync_context(issues=issues)
+    sync = _make_sync_context(tracker, issues=issues)
 
     ensure_issue(sast_alert, sync, matched_issue=resolve_child_matches({1: sast_alert}, sync.issue_index).matches.get(1))
 
@@ -1610,16 +1650,16 @@ def test_ensure_issue_migrates_pre_change_child_in_place(mocker: MockerFixture, 
     assert legacy_hash == secmeta["alert_hash"]
 
 
-def test_ensure_issue_line_shift_maps_to_same_child(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_ensure_issue_line_shift_maps_to_same_child(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """A SAST finding whose result hash churns on a line shift keeps its child issue."""
-    _patch_gh_calls(mocker)
+    _patch_gh_calls(tracker)
     child = _issue_with_secmeta(8, {
         "type": "child", "fingerprint": "fp_stable_0", "alert_hash": "hash_before_shift",
         "repo": "test-org/test-repo", "severity": "high",
     })
     sast_alert.alert_details.identity_key = "fp_stable_0"
     sast_alert.alert_details.alert_hash = "hash_after_shift"
-    sync = _make_sync_context(issues={8: child})
+    sync = _make_sync_context(tracker, issues={8: child})
 
     ensure_issue(sast_alert, sync, matched_issue=resolve_child_matches({1: sast_alert}, sync.issue_index).matches.get(1))
 
@@ -1628,23 +1668,23 @@ def test_ensure_issue_line_shift_maps_to_same_child(mocker: MockerFixture, sast_
 
 
 def test_ensure_issue_without_aquasec_fingerprint_keys_off_result_hash(
-    mocker: MockerFixture, sast_alert: Alert
+    mocker: MockerFixture, sast_alert: Alert, tracker: MockType
 ) -> None:
     """A finding with no AquaSec fingerprint still matches on its result hash."""
-    _patch_gh_calls(mocker)
+    _patch_gh_calls(tracker)
     sast_alert.alert_details.identity_key = sast_alert.alert_details.alert_hash
     child = _issue_with_secmeta(9, {
         "type": "child", "fingerprint": sast_alert.alert_details.alert_hash,
         "repo": "test-org/test-repo", "severity": "high",
     })
-    sync = _make_sync_context(issues={9: child})
+    sync = _make_sync_context(tracker, issues={9: child})
 
     ensure_issue(sast_alert, sync, matched_issue=resolve_child_matches({1: sast_alert}, sync.issue_index).matches.get(1))
 
     assert 0 == sync.stats.children_created
 
 
-def test_ensure_issue_missing_alert_hash_raises() -> None:
+def test_ensure_issue_missing_alert_hash_raises(tracker: MockType) -> None:
     """Raises SystemExit when the Finding Identity is missing."""
     alert = Alert.from_dict({
         "metadata": {"alert_number": 1, "state": "open", "rule_id": "R1", "severity": "high"},
@@ -1655,11 +1695,11 @@ def test_ensure_issue_missing_alert_hash_raises() -> None:
     issue_index = IssueIndex(child_by_identity_key={}, parent_by_rule_id={})
     with pytest.raises(SystemExit, match="missing Finding Identity"):
         ensure_issue(
-            alert, _make_sync_context(issues=issues, issue_index=issue_index, dry_run=True), matched_issue=None
+            alert, _make_sync_context(tracker, issues=issues, issue_index=issue_index, dry_run=True), matched_issue=None
         )
 
 
-def test_ensure_issue_missing_alert_details_raises() -> None:
+def test_ensure_issue_missing_alert_details_raises(tracker: MockType) -> None:
     """Raises SystemExit when alert_details yields no Finding Identity."""
     alert = Alert.from_dict({
         "metadata": {"alert_number": 1, "state": "open"},
@@ -1670,7 +1710,7 @@ def test_ensure_issue_missing_alert_details_raises() -> None:
     issue_index = IssueIndex(child_by_identity_key={}, parent_by_rule_id={})
     with pytest.raises(SystemExit, match="missing Finding Identity"):
         ensure_issue(
-            alert, _make_sync_context(issues=issues, issue_index=issue_index, dry_run=True), matched_issue=None
+            alert, _make_sync_context(tracker, issues=issues, issue_index=issue_index, dry_run=True), matched_issue=None
         )
 
 
@@ -1679,20 +1719,20 @@ def test_ensure_issue_missing_alert_details_raises() -> None:
 # =====================================================================
 
 
-def test_sync_empty() -> None:
+def test_sync_empty(tracker: MockType) -> None:
     """Empty alerts produce empty result."""
-    result = sync_alerts_and_issues({}, {}, dry_run=True)
+    result = sync_alerts_and_issues(tracker, {}, {}, dry_run=True)
     assert result.issue_changes == []
 
 
-def test_sync_dry_run_single_alert(sast_alert: Alert) -> None:
+def test_sync_dry_run_single_alert(sast_alert: Alert, tracker: MockType) -> None:
     """Single alert dry-run produces a notification."""
     alerts = {303: sast_alert}
-    result = sync_alerts_and_issues(alerts, {}, dry_run=True)
+    result = sync_alerts_and_issues(tracker, alerts, {}, dry_run=True)
     assert len(result.issue_changes) == 1
 
 
-def test_sync_repeated_source_findings_are_idempotent(mocker: MockerFixture) -> None:
+def test_sync_repeated_source_findings_are_idempotent(mocker: MockerFixture, tracker: MockType) -> None:
     row = {
         "category": "vulnerabilities",
         "result_hash": "repeated_hash",
@@ -1705,15 +1745,18 @@ def test_sync_repeated_source_findings_are_idempotent(mocker: MockerFixture) -> 
     parser = AquaSecParser("test-org/test-repo")
     data = {"total": 3, "data": [row, row, {**row, "vendor_scoring": {"score": 9}}]}
     issues: dict[int, Issue] = {}
-    _patch_gh_calls(mocker)
-    create = mocker.patch("security.issues.sync.gh_issue_create", side_effect=[10, 11])
-    edit_state = mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
-    edit_body = mocker.patch("security.issues.sync.gh_issue_edit_body", return_value=True)
-    edit_title = mocker.patch("security.issues.sync.gh_issue_edit_title", return_value=True)
-    mocker.patch("security.issues.sync.gh_issue_get_sub_issue_numbers", return_value={11})
-
-    first = sync_alerts_and_issues(parser.parse(data).open_by_number, issues, min_severity="high")
-    second = sync_alerts_and_issues(parser.parse(data).open_by_number, issues, min_severity="high")
+    _patch_gh_calls(tracker)
+    tracker.create.side_effect = [10, 11]
+    create = tracker.create
+    tracker.set_state.return_value = True
+    edit_state = tracker.set_state
+    tracker.set_body.return_value = True
+    edit_body = tracker.set_body
+    tracker.set_title.return_value = True
+    edit_title = tracker.set_title
+    tracker.get_children.return_value = {11}
+    first = sync_alerts_and_issues(tracker, parser.parse(data).open_by_number, issues, min_severity="high")
+    second = sync_alerts_and_issues(tracker, parser.parse(data).open_by_number, issues, min_severity="high")
 
     assert 2 == create.call_count
     assert ["new"] == [change.state for change in first.issue_changes]
@@ -1726,7 +1769,7 @@ def test_sync_repeated_source_findings_are_idempotent(mocker: MockerFixture) -> 
 
 @pytest.mark.parametrize("parent_state", ["open", "closed"])
 def test_sync_dry_run_replacement_children_keep_parent_open(
-    sast_alert: Alert, parent_state: str, caplog: pytest.LogCaptureFixture,
+    sast_alert: Alert, parent_state: str, caplog: pytest.LogCaptureFixture, tracker: MockType,
 ) -> None:
     rule_id = sast_alert.metadata.rule_id
     parent = _issue_with_secmeta(10, {
@@ -1740,7 +1783,7 @@ def test_sync_dry_run_replacement_children_keep_parent_open(
     another.alert_details.alert_hash = "another_hash"
 
     with caplog.at_level(logging.INFO):
-        result = sync_alerts_and_issues(
+        result = sync_alerts_and_issues(tracker, 
             {1: sast_alert, 2: another}, {10: parent, 11: old_child}, dry_run=True,
         )
 
@@ -1753,7 +1796,7 @@ def test_sync_dry_run_replacement_children_keep_parent_open(
         assert 1 == caplog.text.count("Would reopen parent issue #10")
 
 
-def test_sync_dry_run_resolved_child_closes_parent() -> None:
+def test_sync_dry_run_resolved_child_closes_parent(tracker: MockType) -> None:
     parent = _issue_with_secmeta(10, {
         "type": "parent", "rule_id": "R1", "repo": "org/repo",
     })
@@ -1761,7 +1804,7 @@ def test_sync_dry_run_resolved_child_closes_parent() -> None:
         "type": "child", "rule_id": "R1", "fingerprint": "old_hash", "repo": "org/repo",
     })
 
-    result = sync_alerts_and_issues({}, {10: parent, 11: child}, dry_run=True)
+    result = sync_alerts_and_issues(tracker, {}, {10: parent, 11: child}, dry_run=True)
 
     assert "closed" == child.state
     assert "closed" == parent.state
@@ -1769,9 +1812,10 @@ def test_sync_dry_run_resolved_child_closes_parent() -> None:
     assert {} == result.open_child_issues_by_severity
 
 
-def test_sync_closes_parent_when_all_children_closed(mocker: MockerFixture) -> None:
+def test_sync_closes_parent_when_all_children_closed(mocker: MockerFixture, tracker: MockType) -> None:
     """Closes a parent during sync when its children are already closed."""
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
+    mock_edit = tracker.set_state
     parent = _issue_with_secmeta(10, {
         "type": "parent", "rule_id": "R1", "repo": "org/repo",
     })
@@ -1780,20 +1824,17 @@ def test_sync_closes_parent_when_all_children_closed(mocker: MockerFixture) -> N
     }, state="closed")
     issues = {10: parent, 11: child}
 
-    result = sync_alerts_and_issues({}, issues, dry_run=False)
+    result = sync_alerts_and_issues(tracker, {}, issues, dry_run=False)
 
     assert result.issue_changes == []
     mock_edit.assert_called_once_with("org/repo", 10, "closed")
     assert parent.state == "closed"
 
 
-def test_sync_resolved_child_cascades_parent_close_same_run(mocker: MockerFixture) -> None:
+def test_sync_resolved_child_cascades_parent_close_same_run(tracker: MockType) -> None:
     """An open child resolved this run closes, then its parent closes in the SAME run."""
     edits: list[tuple[int, str]] = []
-    mocker.patch(
-        "security.issues.sync.gh_issue_edit_state",
-        side_effect=lambda repo, num, state: (edits.append((num, state)) or True),
-    )
+    tracker.set_state.side_effect = lambda repo, num, state: (edits.append((num, state)) or True)
     parent = _issue_with_secmeta(10, {
         "type": "parent", "rule_id": "R1", "repo": "org/repo",
     })
@@ -1802,7 +1843,7 @@ def test_sync_resolved_child_cascades_parent_close_same_run(mocker: MockerFixtur
     })
     issues = {10: parent, 11: child}
 
-    sync_alerts_and_issues({}, issues, dry_run=False)
+    sync_alerts_and_issues(tracker, {}, issues, dry_run=False)
 
     assert (11, "closed") in edits
     assert (10, "closed") in edits
@@ -1810,9 +1851,9 @@ def test_sync_resolved_child_cascades_parent_close_same_run(mocker: MockerFixtur
     assert parent.state == "closed"
 
 
-def test_sync_reopened_child_prevents_parent_close(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_sync_reopened_child_prevents_parent_close(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """Reopened child keeps parent open - resolved-parent check must not re-close it."""
-    mocker.patch("security.issues.sync.gh_issue_get_sub_issue_numbers", return_value=set())
+    tracker.get_children.return_value = set()
     rule_id = sast_alert.metadata.rule_id
     identity_key = sast_alert.alert_details.alert_hash
     parent = _issue_with_secmeta(169, {
@@ -1823,7 +1864,7 @@ def test_sync_reopened_child_prevents_parent_close(mocker: MockerFixture, sast_a
     }, state="closed")
     issues = {169: parent, 170: child}
 
-    result = sync_alerts_and_issues({303: sast_alert}, issues, dry_run=True)
+    result = sync_alerts_and_issues(tracker, {303: sast_alert}, issues, dry_run=True)
 
     assert "open" == parent.state
     assert "open" == child.state
@@ -1831,10 +1872,10 @@ def test_sync_reopened_child_prevents_parent_close(mocker: MockerFixture, sast_a
     assert result.issue_changes[0].state == "reopen"
 
 
-def test_sync_matches_renumbered_finding_by_result_hash(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_sync_matches_renumbered_finding_by_result_hash(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """A matching old Result Hash must disambiguate a reused SAST ordinal."""
-    _patch_gh_calls(mocker)
-    mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    _patch_gh_calls(tracker)
+    tracker.set_state.return_value = True
     sast_alert.alert_details.identity_key = "fp_base_0"
     sast_alert.alert_details.alert_hash = "hash_survivor"
     removed_occurrence = _issue_with_secmeta(10, {
@@ -1854,7 +1895,7 @@ def test_sync_matches_renumbered_finding_by_result_hash(mocker: MockerFixture, s
         "severity": "high",
     })
 
-    sync_alerts_and_issues({303: sast_alert}, {10: removed_occurrence, 20: surviving_occurrence})
+    sync_alerts_and_issues(tracker, {303: sast_alert}, {10: removed_occurrence, 20: surviving_occurrence})
 
     assert removed_occurrence.state == "closed"
     assert surviving_occurrence.state == "open"
@@ -1886,10 +1927,10 @@ def _renumbered_sast_issues(sast_alert: Alert) -> tuple[dict[int, Issue], Issue]
 
 @pytest.mark.parametrize("reverse_issue_order", [False, True])
 def test_sync_failed_closure_then_line_shift_refuses_reused_identity(
-    mocker: MockerFixture, sast_alert: Alert, reverse_issue_order: bool
+    mocker: MockerFixture, sast_alert: Alert, reverse_issue_order: bool, tracker: MockType
 ) -> None:
-    mock_body = _patch_gh_calls(mocker)
-    mocker.patch("security.issues.sync.gh_issue_edit_state", side_effect=[False, True, True])
+    mock_body = _patch_gh_calls(tracker)
+    tracker.set_state.side_effect = [False, True, True]
     issues, survivor = _renumbered_sast_issues(sast_alert)
     if reverse_issue_order:
         issues = dict(reversed(list(issues.items())))
@@ -1898,7 +1939,7 @@ def test_sync_failed_closure_then_line_shift_refuses_reused_identity(
     original_removed_body = removed.body
     original_removed_title = removed.title
 
-    sync_alerts_and_issues({303: sast_alert}, issues)
+    sync_alerts_and_issues(tracker, {303: sast_alert}, issues)
 
     assert "open" == removed.state
     assert "fp_base_0" == load_secmeta(survivor.body)["fingerprint"]
@@ -1906,7 +1947,7 @@ def test_sync_failed_closure_then_line_shift_refuses_reused_identity(
     mock_body.reset_mock()
     sast_alert.alert_details.alert_hash = "hash_after_shift"
 
-    result = sync_alerts_and_issues({303: sast_alert}, issues)
+    result = sync_alerts_and_issues(tracker, {303: sast_alert}, issues)
 
     assert original_removed_body == removed.body
     assert original_removed_title == removed.title
@@ -1919,54 +1960,55 @@ def test_sync_failed_closure_then_line_shift_refuses_reused_identity(
     assert all(call.args[1] not in {10, 20} for call in mock_body.call_args_list)
 
 
-def test_sync_conflicting_owners_preserves_exact_result_hash(mocker: MockerFixture, sast_alert: Alert) -> None:
-    _patch_gh_calls(mocker)
-    mock_state = mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+def test_sync_conflicting_owners_preserves_exact_result_hash(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
+    _patch_gh_calls(tracker)
+    tracker.set_state.return_value = True
+    mock_state = tracker.set_state
     issues, survivor = _renumbered_sast_issues(sast_alert)
     survivor.body = survivor.body.replace("fingerprint=fp_base_1", "fingerprint=fp_base_0")
 
-    result = sync_alerts_and_issues({303: sast_alert}, issues)
+    result = sync_alerts_and_issues(tracker, {303: sast_alert}, issues)
 
     mock_state.assert_called_once_with("test-org/test-repo", 10, "closed")
     assert "open" == survivor.state
     assert [(10, "closed")] == [(change.issue_number, change.state) for change in result.issue_changes]
 
 
-def test_sync_renumbered_survivor_still_counted_on_next_run(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_sync_renumbered_survivor_still_counted_on_next_run(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """The migrated survivor shares its identity with the closed issue, yet the next run must still count it."""
-    _patch_gh_calls(mocker)
-    mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    _patch_gh_calls(tracker)
+    tracker.set_state.return_value = True
     issues, _ = _renumbered_sast_issues(sast_alert)
 
-    sync_alerts_and_issues({303: sast_alert}, issues)
-    result = sync_alerts_and_issues({303: sast_alert}, issues)
+    sync_alerts_and_issues(tracker, {303: sast_alert}, issues)
+    result = sync_alerts_and_issues(tracker, {303: sast_alert}, issues)
 
     assert {"high": 1} == result.open_child_issues_by_severity
 
 
-def test_sync_renumbered_survivor_closed_once_resolved(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_sync_renumbered_survivor_closed_once_resolved(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """The migrated survivor shares its identity with the closed issue, yet must close once its finding is fixed."""
-    _patch_gh_calls(mocker)
-    mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    _patch_gh_calls(tracker)
+    tracker.set_state.return_value = True
     issues, surviving_occurrence = _renumbered_sast_issues(sast_alert)
 
-    sync_alerts_and_issues({303: sast_alert}, issues)
-    sync_alerts_and_issues({}, issues)
+    sync_alerts_and_issues(tracker, {303: sast_alert}, issues)
+    sync_alerts_and_issues(tracker, {}, issues)
 
     assert "closed" == surviving_occurrence.state
 
 
 @pytest.mark.parametrize("inserted_first", [True, False], ids=["inserted_first", "existing_first"])
 def test_sync_inserted_sast_occurrence_gets_own_issue(
-    mocker: MockerFixture, sast_alert: Alert, inserted_first: bool
+    mocker: MockerFixture, sast_alert: Alert, inserted_first: bool, tracker: MockType
 ) -> None:
     """A new occurrence inserted ahead of an existing one takes over its ordinal.
 
     The existing finding keeps its Result Hash, so its issue must stay with it, while the inserted
     finding gets a new issue - never inheriting the existing issue's history or waiver labels.
     """
-    _patch_gh_calls(mocker)
-    mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    _patch_gh_calls(tracker)
+    tracker.set_state.return_value = True
     rule_id = sast_alert.metadata.rule_id
     existing = sast_alert
     existing.alert_details.identity_key = "fp_base_1"
@@ -1984,7 +2026,7 @@ def test_sync_inserted_sast_occurrence_gets_own_issue(
     })
     alerts = {304: inserted, 303: existing} if inserted_first else {303: existing, 304: inserted}
 
-    result = sync_alerts_and_issues(alerts, {1: parent, 10: existing_issue})
+    result = sync_alerts_and_issues(tracker, alerts, {1: parent, 10: existing_issue})
 
     assert ["new"] == [change.state for change in result.issue_changes]
     secmeta = load_secmeta(existing_issue.body)
@@ -1992,10 +2034,11 @@ def test_sync_inserted_sast_occurrence_gets_own_issue(
     assert "hash_existing" == secmeta["alert_hash"]
 
 
-def test_sync_closes_duplicate_child_and_keeps_oldest_open(mocker: MockerFixture, sast_alert: Alert) -> None:
+def test_sync_closes_duplicate_child_and_keeps_oldest_open(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
     """Pre-existing duplicates sharing a key are closed once, the oldest open issue keeps the finding."""
-    _patch_gh_calls(mocker)
-    mock_state = mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    _patch_gh_calls(tracker)
+    tracker.set_state.return_value = True
+    mock_state = tracker.set_state
     meta = {
         "type": "child", "fingerprint": sast_alert.alert_details.alert_hash,
         "repo": "test-org/test-repo", "rule_id": sast_alert.metadata.rule_id, "severity": "high",
@@ -2003,52 +2046,11 @@ def test_sync_closes_duplicate_child_and_keeps_oldest_open(mocker: MockerFixture
     oldest = _issue_with_secmeta(5, meta)
     duplicate = _issue_with_secmeta(9, meta)
 
-    result = sync_alerts_and_issues({303: sast_alert}, {5: oldest, 9: duplicate})
+    result = sync_alerts_and_issues(tracker, {303: sast_alert}, {5: oldest, 9: duplicate})
 
     mock_state.assert_called_once_with("test-org/test-repo", 9, "closed")
     assert "open" == oldest.state
     assert {"high": 1} == result.open_child_issues_by_severity
-
-
-# =====================================================================
-# _init_priority_sync
-# =====================================================================
-
-
-def test_init_priority_sync_no_map() -> None:
-    """Returns None when severity_priority_map is empty."""
-    result = _init_priority_sync(
-        {}, severity_priority_map={}, project_number=42, project_org="org", dry_run=False,
-    )
-    assert result is None
-
-
-def test_init_priority_sync_no_project_number() -> None:
-    """Returns None when project_number is falsy (0 or None)."""
-    result = _init_priority_sync(
-        {}, severity_priority_map={"high": "Urgent"}, project_number=None, project_org="org", dry_run=False,
-    )
-    assert result is None
-
-
-def test_init_priority_sync_no_org_returns_none() -> None:
-    """Returns None with warning when org cannot be determined."""
-    alerts = {1: Alert.from_dict({"_repo": ""})}
-    result = _init_priority_sync(
-        alerts, severity_priority_map={"high": "Urgent"}, project_number=7,
-        project_org="", dry_run=False,
-    )
-    assert result is None
-
-
-def test_init_priority_sync_field_lookup_fails(mocker: MockerFixture) -> None:
-    """Returns None when gh_project_get_priority_field fails."""
-    mocker.patch("security.issues.sync.gh_project_get_priority_field", return_value=None)
-    result = _init_priority_sync(
-        {}, severity_priority_map={"high": "Urgent"}, project_number=7,
-        project_org="org", dry_run=False,
-    )
-    assert result is None
 
 
 # =====================================================================
@@ -2139,43 +2141,43 @@ def test_meets_min_severity_case_insensitive() -> None:
 
 
 def test_sync_skips_creation_for_below_threshold_alerts(
-    mocker: MockerFixture, sast_alert: Alert
+    mocker: MockerFixture, sast_alert: Alert, tracker: MockType
 ) -> None:
     """Alerts below min_severity do not create issues."""
     sast_alert.metadata.severity = "low"
     mock_ensure = mocker.patch("security.issues.sync.ensure_issue")
 
-    sync_alerts_and_issues({1: sast_alert}, {}, dry_run=True, min_severity="high")
+    sync_alerts_and_issues(tracker, {1: sast_alert}, {}, dry_run=True, min_severity="high")
 
     mock_ensure.assert_not_called()
 
 
 def test_sync_creates_issue_at_exact_threshold(
-    mocker: MockerFixture, sast_alert: Alert
+    mocker: MockerFixture, sast_alert: Alert, tracker: MockType
 ) -> None:
     """An alert exactly at min_severity is processed."""
     sast_alert.metadata.severity = "high"
     mock_ensure = mocker.patch("security.issues.sync.ensure_issue")
 
-    sync_alerts_and_issues({1: sast_alert}, {}, dry_run=True, min_severity="high")
+    sync_alerts_and_issues(tracker, {1: sast_alert}, {}, dry_run=True, min_severity="high")
 
     mock_ensure.assert_called_once()
 
 
 def test_sync_creates_issue_above_threshold(
-    mocker: MockerFixture, sast_alert: Alert
+    mocker: MockerFixture, sast_alert: Alert, tracker: MockType
 ) -> None:
     """An alert above min_severity is processed."""
     sast_alert.metadata.severity = "critical"
     mock_ensure = mocker.patch("security.issues.sync.ensure_issue")
 
-    sync_alerts_and_issues({1: sast_alert}, {}, dry_run=True, min_severity="high")
+    sync_alerts_and_issues(tracker, {1: sast_alert}, {}, dry_run=True, min_severity="high")
 
     mock_ensure.assert_called_once()
 
 
 def test_sync_resolved_close_still_runs_for_below_threshold_alerts(
-    mocker: MockerFixture, sast_alert: Alert
+    mocker: MockerFixture, sast_alert: Alert, tracker: MockType
 ) -> None:
     """Resolved-alert closure uses all alerts regardless of min_severity threshold.
 
@@ -2190,9 +2192,8 @@ def test_sync_resolved_close_still_runs_for_below_threshold_alerts(
         {"type": "child", "fingerprint": fp, "alert_hash": fp,
          "repo": "test-org/test-repo", "rule_id": "r1", "severity": "low"},
     )
-    mock_edit = mocker.patch("security.issues.sync.gh_issue_edit_state")
-
-    sync_alerts_and_issues(
+    mock_edit = tracker.set_state
+    sync_alerts_and_issues(tracker, 
         {1: sast_alert}, {99: existing_child}, dry_run=False, min_severity="high"
     )
 
@@ -2201,10 +2202,10 @@ def test_sync_resolved_close_still_runs_for_below_threshold_alerts(
 
 
 def test_sync_below_threshold_retains_renumbered_survivor_across_line_shift(
-    mocker: MockerFixture, sast_alert: Alert
+    mocker: MockerFixture, sast_alert: Alert, tracker: MockType
 ) -> None:
-    mock_body = _patch_gh_calls(mocker)
-    mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    mock_body = _patch_gh_calls(tracker)
+    tracker.set_state.return_value = True
     mock_ensure = mocker.patch("security.issues.sync.ensure_issue")
     issues, survivor = _renumbered_sast_issues(sast_alert)
     sast_alert.metadata.severity = "medium"
@@ -2213,11 +2214,11 @@ def test_sync_below_threshold_retains_renumbered_survivor_across_line_shift(
     original_body = survivor.body
     original_title = survivor.title
 
-    sync_alerts_and_issues({303: sast_alert}, issues, min_severity="high")
+    sync_alerts_and_issues(tracker, {303: sast_alert}, issues, min_severity="high")
     assert "fp_base_0" == load_secmeta(survivor.body)["fingerprint"]
     sast_alert.alert_details.alert_hash = "hash_after_shift"
-    shifted = sync_alerts_and_issues({303: sast_alert}, issues, min_severity="high")
-    repeated = sync_alerts_and_issues({303: sast_alert}, issues, min_severity="high")
+    shifted = sync_alerts_and_issues(tracker, {303: sast_alert}, issues, min_severity="high")
+    repeated = sync_alerts_and_issues(tracker, {303: sast_alert}, issues, min_severity="high")
 
     assert "open" == survivor.state
     assert original_body.replace("fingerprint=fp_base_1", "fingerprint=fp_base_0").replace(
@@ -2229,7 +2230,7 @@ def test_sync_below_threshold_retains_renumbered_survivor_across_line_shift(
     assert [] == shifted.issue_changes == repeated.issue_changes
     mock_ensure.assert_not_called()
 
-    resolved = sync_alerts_and_issues({}, issues, min_severity="high")
+    resolved = sync_alerts_and_issues(tracker, {}, issues, min_severity="high")
 
     assert "closed" == survivor.state
     assert "closed" == issues[1].state
@@ -2238,10 +2239,10 @@ def test_sync_below_threshold_retains_renumbered_survivor_across_line_shift(
 
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_sync_below_threshold_migrates_legacy_identity_only(
-    mocker: MockerFixture, sast_alert: Alert, dry_run: bool, caplog: pytest.LogCaptureFixture
+    mocker: MockerFixture, sast_alert: Alert, dry_run: bool, caplog: pytest.LogCaptureFixture, tracker: MockType
 ) -> None:
-    mock_body = _patch_gh_calls(mocker)
-    mock_state = mocker.patch("security.issues.sync.gh_issue_edit_state")
+    mock_body = _patch_gh_calls(tracker)
+    mock_state = tracker.set_state
     mock_ensure = mocker.patch("security.issues.sync.ensure_issue")
     sast_alert.metadata.severity = "medium"
     sast_alert.alert_details.identity_key = "fp_base_0"
@@ -2255,7 +2256,7 @@ def test_sync_below_threshold_migrates_legacy_identity_only(
     original_notes = child.body[child.body.index("-->") + 3:]
 
     with caplog.at_level(logging.INFO):
-        result = sync_alerts_and_issues({303: sast_alert}, {7: child}, dry_run=dry_run, min_severity="high")
+        result = sync_alerts_and_issues(tracker, {303: sast_alert}, {7: child}, dry_run=dry_run, min_severity="high")
 
     expected_secmeta = {
         **original_secmeta,
@@ -2274,14 +2275,14 @@ def test_sync_below_threshold_migrates_legacy_identity_only(
     else:
         mock_body.assert_called_once_with("test-org/test-repo", 7, child.body)
 
-    sync_alerts_and_issues({303: sast_alert}, {7: child}, dry_run=dry_run, min_severity="high")
+    sync_alerts_and_issues(tracker, {303: sast_alert}, {7: child}, dry_run=dry_run, min_severity="high")
 
     assert (0 if dry_run else 1) == mock_body.call_count
 
 
-def test_sync_below_threshold_does_not_refresh_closed_child(mocker: MockerFixture, sast_alert: Alert) -> None:
-    mock_body = _patch_gh_calls(mocker)
-    mock_state = mocker.patch("security.issues.sync.gh_issue_edit_state")
+def test_sync_below_threshold_does_not_refresh_closed_child(mocker: MockerFixture, sast_alert: Alert, tracker: MockType) -> None:
+    mock_body = _patch_gh_calls(tracker)
+    mock_state = tracker.set_state
     sast_alert.metadata.severity = "medium"
     child = _issue_with_secmeta(7, {
         "type": "child", "fingerprint": sast_alert.alert_details.alert_hash,
@@ -2289,7 +2290,7 @@ def test_sync_below_threshold_does_not_refresh_closed_child(mocker: MockerFixtur
     }, state="closed")
     original_body = child.body
 
-    result = sync_alerts_and_issues({303: sast_alert}, {7: child}, min_severity="high")
+    result = sync_alerts_and_issues(tracker, {303: sast_alert}, {7: child}, min_severity="high")
 
     assert original_body == child.body
     assert "closed" == child.state
@@ -2299,12 +2300,13 @@ def test_sync_below_threshold_does_not_refresh_closed_child(mocker: MockerFixtur
 
 
 def test_sync_below_threshold_identity_write_failure_keeps_processing_other_alerts(
-    mocker: MockerFixture, sast_alert: Alert
+    mocker: MockerFixture, sast_alert: Alert, tracker: MockType
 ) -> None:
-    mock_body = _patch_gh_calls(mocker)
+    mock_body = _patch_gh_calls(tracker)
     mock_body.return_value = False
-    mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
-    priority_sync = mocker.patch("security.issues.sync._init_priority_sync").return_value
+    tracker.set_state.return_value = True
+    priority_sync = mocker.MagicMock()
+    tracker.make_priority_sink.return_value = priority_sync
     issues, _ = _renumbered_sast_issues(sast_alert)
     sast_alert.metadata.severity = "medium"
     unrelated = copy.deepcopy(sast_alert)
@@ -2313,7 +2315,7 @@ def test_sync_below_threshold_identity_write_failure_keeps_processing_other_aler
     unrelated.alert_details.identity_key = "fp_other_0"
     unrelated.alert_details.alert_hash = "hash_other"
 
-    result = sync_alerts_and_issues({303: sast_alert, 304: unrelated}, issues, min_severity="high")
+    result = sync_alerts_and_issues(tracker, {303: sast_alert, 304: unrelated}, issues, min_severity="high")
 
     assert [(999, "new"), (10, "closed")] == [
         (change.issue_number, change.state) for change in result.issue_changes
@@ -2324,11 +2326,11 @@ def test_sync_below_threshold_identity_write_failure_keeps_processing_other_aler
 
 @pytest.mark.parametrize("severity", ["high", "medium"])
 def test_sync_identity_write_failure_continues_closure_and_retries(
-    mocker: MockerFixture, sast_alert: Alert, severity: str, caplog: pytest.LogCaptureFixture
+    mocker: MockerFixture, sast_alert: Alert, severity: str, caplog: pytest.LogCaptureFixture, tracker: MockType
 ) -> None:
-    mock_body = _patch_gh_calls(mocker)
+    mock_body = _patch_gh_calls(tracker)
     mock_body.return_value = False
-    mocker.patch("security.issues.sync.gh_issue_edit_state", return_value=True)
+    tracker.set_state.return_value = True
     mock_summary = mocker.patch(
         "security.issues.sync._log_sync_summary", wraps=_log_sync_summary
     )
@@ -2337,7 +2339,7 @@ def test_sync_identity_write_failure_continues_closure_and_retries(
     original_body = survivor.body
 
     with caplog.at_level(logging.WARNING):
-        result = sync_alerts_and_issues({303: sast_alert}, issues, min_severity="high")
+        result = sync_alerts_and_issues(tracker, {303: sast_alert}, issues, min_severity="high")
 
     assert original_body == survivor.body
     assert "open" == survivor.state
@@ -2354,7 +2356,7 @@ def test_sync_identity_write_failure_continues_closure_and_retries(
     mock_body.return_value = True
     mock_body.reset_mock()
 
-    result = sync_alerts_and_issues({303: sast_alert}, issues, min_severity="high")
+    result = sync_alerts_and_issues(tracker, {303: sast_alert}, issues, min_severity="high")
 
     assert "fp_base_0" == load_secmeta(survivor.body)["fingerprint"]
     assert "open" == survivor.state
@@ -2364,24 +2366,24 @@ def test_sync_identity_write_failure_continues_closure_and_retries(
 
 
 def test_sync_unknown_severity_passes_at_min_low(
-    mocker: MockerFixture, sast_alert: Alert
+    mocker: MockerFixture, sast_alert: Alert, tracker: MockType
 ) -> None:
     """Unknown severity is created when min_severity=low (the default)."""
     sast_alert.metadata.severity = "unknown"
     mock_ensure = mocker.patch("security.issues.sync.ensure_issue")
 
-    sync_alerts_and_issues({1: sast_alert}, {}, dry_run=True, min_severity="low")
+    sync_alerts_and_issues(tracker, {1: sast_alert}, {}, dry_run=True, min_severity="low")
 
     mock_ensure.assert_called_once()
 
 
 def test_sync_unknown_severity_filtered_above_min_low(
-    mocker: MockerFixture, sast_alert: Alert
+    mocker: MockerFixture, sast_alert: Alert, tracker: MockType
 ) -> None:
     """Unknown severity is skipped when min_severity is above low."""
     sast_alert.metadata.severity = "unknown"
     mock_ensure = mocker.patch("security.issues.sync.ensure_issue")
 
-    sync_alerts_and_issues({1: sast_alert}, {}, dry_run=True, min_severity="medium")
+    sync_alerts_and_issues(tracker, {1: sast_alert}, {}, dry_run=True, min_severity="medium")
 
     mock_ensure.assert_not_called()

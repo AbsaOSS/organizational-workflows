@@ -73,12 +73,18 @@ def _column_overflow(column: dict[str, Any]) -> str | None:
     return None
 
 
+def _issue_url(repo: str, number: int) -> str:
+    """Stand-in for the tracker's issue link, empty for an issue without a number yet."""
+    return f"https://github.com/{repo}/issues/{number}" if number else ""
+
+
 def _build(links: NotificationLinks, **overrides: Any) -> dict[str, Any]:
     params: dict[str, Any] = {
         "links": links,
         "issue_changes": [],
         "posture": {},
         "min_severity": "low",
+        "issue_url": _issue_url,
     }
     params.update(overrides)
     return build_security_card(**params)
@@ -89,7 +95,7 @@ def _build(links: NotificationLinks, **overrides: Any) -> dict[str, Any]:
 
 def test_issue_row_links_and_marks_severity(links: NotificationLinks) -> None:
     """A numbered issue renders an emoji, bold severity, markdown link and rule id."""
-    row = _issue_row(_issue(101, severity="critical", rule_id="Secrets"))
+    row = _issue_row(_issue(101, severity="critical", rule_id="Secrets"), _issue_url)
     assert "🔴" in row
     assert "**Critical:**" in row
     assert f"[#101](https://github.com/{REPO}/issues/101)" in row
@@ -98,14 +104,14 @@ def test_issue_row_links_and_marks_severity(links: NotificationLinks) -> None:
 
 def test_issue_row_pending_when_no_number() -> None:
     """Dry-run issues have no number yet, so they render as pending instead of a broken link."""
-    row = _issue_row(_issue(0))
+    row = _issue_row(_issue(0), _issue_url)
     assert "(pending)" in row
     assert "](" not in row
 
 
 def test_issue_row_omits_empty_rule_id() -> None:
     """A blank rule id leaves no dangling separator or empty parentheses."""
-    row = _issue_row(_issue(7, rule_id=""))
+    row = _issue_row(_issue(7, rule_id=""), _issue_url)
     assert "()" not in row
     assert not row.endswith("(")
 

@@ -23,8 +23,11 @@ REPO = "org/repo"
 SERVER = "https://github.com"
 
 
+REPO_URL = "https://github.com/org/repo/issues?q=is%3Aissue"
+
+
 def _build(**overrides: str) -> NotificationLinks:
-    params = {"repo": REPO, "server_url": SERVER, "run_id": "12345"}
+    params = {"repo": REPO, "server_url": SERVER, "run_id": "12345", "repo_url": REPO_URL}
     params.update(overrides)
     return NotificationLinks.build(**params)
 
@@ -37,16 +40,8 @@ def test_build_creates_run_and_repo_links() -> None:
 
     assert REPO == links.repo
     assert f"{SERVER}/{REPO}/actions/runs/12345" == links.run_url
+    assert REPO_URL == links.repo_url
     assert AQUA_PLATFORM_URL == links.aqua_url
-
-
-def test_build_encodes_the_issue_search_query() -> None:
-    """The query ANDs both labels and contains spaces and colons, which must survive as a query value."""
-    links = _build()
-
-    assert links.repo_url.startswith(f"{SERVER}/{REPO}/issues?q=")
-    assert " " not in links.repo_url
-    assert "is%3Aissue%20is%3Aopen%20label%3Ascope%3Asecurity%20label%3Atype%3Aaquasec" in links.repo_url
 
 
 def test_build_omits_run_link_without_run_id() -> None:
@@ -62,11 +57,10 @@ def test_build_honours_enterprise_server_url() -> None:
     links = _build(server_url="https://github.absa.co.za")
 
     assert links.run_url.startswith("https://github.absa.co.za/")
-    assert links.repo_url.startswith("https://github.absa.co.za/")
 
 
 def test_build_without_repo_yields_no_links() -> None:
-    links = _build(repo="")
+    links = _build(repo="", repo_url="")
 
     assert "" == links.run_url
     assert "" == links.repo_url

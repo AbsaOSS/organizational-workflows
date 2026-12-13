@@ -18,25 +18,26 @@
 
 import logging
 
-from core.github.issues import gh_issue_list_by_label
 from core.priority import parse_severity_priority_map
 
 from security.alerts.models import Alert
 from security.constants import LABEL_TYPE_AQUASEC, LOGGING_PREFIX, MIN_SEVERITY_DEFAULT
 from security.issues.sync import SyncResult, sync_alerts_and_issues
 from security.config import SecurityConfig
+from security.trackers.base import Tracker
 
 logger = logging.getLogger(__name__)
 
 
 class IssueSyncer:
-    """Synchronizes parsed alerts to GitHub Issues."""
+    """Synchronizes parsed alerts to the work items of a tracker."""
 
-    def __init__(self, config: SecurityConfig) -> None:
+    def __init__(self, config: SecurityConfig, tracker: Tracker) -> None:
         self.config = config
+        self.tracker = tracker
 
     def sync(self, open_alerts: dict[int, Alert], *, dry_run: bool) -> SyncResult:
-        """Sync alerts to GitHub Issues and return the result.
+        """Sync alerts to the tracker's work items and return the result.
 
         Args:
             open_alerts: Parsed alerts indexed by position.
@@ -47,8 +48,9 @@ class IssueSyncer:
         """
         config = self.config
         repo = config.repo
+        tracker_name = self.tracker.display_name
 
-        issues = gh_issue_list_by_label(repo, LABEL_TYPE_AQUASEC)
+        issues = self.tracker.list_managed(repo)
         logger.info(
             "%sLoaded %d existing security issues for sync (label %s)",
             LOGGING_PREFIX,
@@ -60,23 +62,23 @@ class IssueSyncer:
 
         if config.min_severity != MIN_SEVERITY_DEFAULT:
             logger.info(
-                "%sStarting promotion of alerts to GitHub issues (severity >= %s)",
+                "%sStarting promotion of alerts to %s (severity >= %s)",
                 LOGGING_PREFIX,
+                tracker_name,
                 config.min_severity,
             )
         else:
-            logger.info("%sStarting promotion of alerts to GitHub issues", LOGGING_PREFIX)
+            logger.info("%sStarting promotion of alerts to %s", LOGGING_PREFIX, tracker_name)
 
         result = sync_alerts_and_issues(
+            self.tracker,
             open_alerts,
             issues,
             dry_run=dry_run,
             severity_priority_map=spm,
-            project_number=config.project_number,
-            project_org=config.project_org,
             min_severity=config.min_severity,
         )
 
-        logger.info("%sCompleted promotion of alerts to GitHub issues", LOGGING_PREFIX)
+        logger.info("%sCompleted promotion of alerts to %s", LOGGING_PREFIX, tracker_name)
 
         return result

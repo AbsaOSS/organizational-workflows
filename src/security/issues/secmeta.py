@@ -14,11 +14,13 @@
 # limitations under the License.
 #
 
-"""``secmeta`` metadata blocks – parsing, rendering, and upserting the hidden
-HTML-comment metadata block stored in issue bodies.
+"""Parse, render, and upsert Secmeta.
+
+Secmeta is stored in hidden HTML-comment blocks in issue bodies.
 """
 
 import re
+
 
 _SECMETA_RE = re.compile(r"<!--\s*secmeta\r?\n(.*?)\r?\n-->", re.S)
 _LEGACY_SECMETA_RE = re.compile(r"```secmeta\r?\n(.*?)\r?\n```", re.S)
@@ -68,7 +70,7 @@ def render_kv_lines(
             if skip_empty and not str(val).strip():
                 continue
             lines.append(f"{key}={val}")
-    for key in sorted(k for k in data.keys() if k not in seen):
+    for key in sorted(k for k in data if k not in seen):
         val = str(data.get(key, ""))
         if skip_empty and not val.strip():
             continue

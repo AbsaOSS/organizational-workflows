@@ -23,6 +23,7 @@ from typing import Any
 from security.alerts.models import Alert, AlertDetails, AlertMetadata, LoadedAlerts, RuleDetails
 from security.constants import DEFAULT_SCM_REF, LOGGING_PREFIX, SEVERITY_MAP
 
+
 logger = logging.getLogger(__name__)
 
 _COMMIT_BLOB_RE = re.compile(r"(/blob/)[0-9a-fA-F]{7,40}(/)")

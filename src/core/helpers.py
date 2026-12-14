@@ -14,13 +14,14 @@
 # limitations under the License.
 #
 
-"""Pure utility functions"""
+"""Pure utility functions."""
 
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
-from typing import Any
+from datetime import UTC, datetime
+from pathlib import Path
+
 
 # Matches lines that start with 1-6 '#' followed by a space
 _HEADING_RE = re.compile(r"^(#{1,6}\s)", re.MULTILINE)
@@ -34,7 +35,7 @@ _TABLE_RE = re.compile(r"^(\|)", re.MULTILINE)
 
 def utc_today() -> str:
     """Return today's date in UTC as an ISO-8601 string (``YYYY-MM-DD``)."""
-    return datetime.now(timezone.utc).date().isoformat()
+    return datetime.now(UTC).date().isoformat()
 
 
 def iso_date(iso_dt: str | None) -> str:
@@ -51,9 +52,9 @@ def sha256_hex(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
-def write_json(path: str, data: Any) -> None:
+def write_json(path: str, data: object) -> None:
     """Write *data* to *path* as indented JSON (UTF-8)."""
-    with open(path, "w", encoding="utf-8") as file:
+    with Path(path).open("w", encoding="utf-8") as file:
         json.dump(data, file, indent=2)
 
 
@@ -65,8 +66,7 @@ def normalize_path(path: str | None) -> str:
     while p.startswith("./"):
         p = p[2:]
     p = p.lstrip("/")
-    p = re.sub(r"/+", "/", p)
-    return p
+    return re.sub(r"/+", "/", p)
 
 
 def normalize_bullet_list(text: str) -> str:
@@ -94,6 +94,4 @@ def sanitize_markdown(text: str) -> str:
     sanitized = _HEADING_RE.sub(r"\\\1", text)
     sanitized = _BLOCKQUOTE_RE.sub(r"\\\1", sanitized)
     sanitized = _HR_RE.sub(r"\\\1", sanitized)
-    sanitized = _TABLE_RE.sub(r"\\\1", sanitized)
-
-    return sanitized
+    return _TABLE_RE.sub(r"\\\1", sanitized)

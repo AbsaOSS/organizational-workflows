@@ -22,10 +22,11 @@ from typing import Any
 
 from security.constants import NOT_AVAILABLE
 
+
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_\.]+)\s*\}\}")
 
 
-def _get_nested_value(data: dict[str, Any], dotted_key: str) -> Any:
+def _get_nested_value(data: dict[str, Any], dotted_key: str) -> object:
     """Resolve a dot-separated key path against a nested dict."""
     cur: Any = data
     for part in (dotted_key or "").split("."):

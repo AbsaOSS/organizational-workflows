@@ -32,7 +32,7 @@ permissions:
 jobs:
   detect-py-changes:
     name: Detect Python Changes
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
       any_python: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.python == 'true' }}
@@ -64,7 +64,7 @@ jobs:
     name: Quality Gates
     needs: detect-py-changes
     if: needs.detect-py-changes.outputs.any_python == 'true'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout repository
@@ -74,6 +74,8 @@ jobs:
 
       - name: Set up uv and Python
         uses: ./.github/actions/setup-python-env
+        with:
+          install-dev: "true"
 
       # -k runs every gate even when one fails, so one run reports all violations.
       - name: Quality gates
@@ -84,7 +86,7 @@ jobs:
     name: CI Success
     needs: [detect-py-changes, quality-gates]
     if: always()
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
       - name: Verify gate results

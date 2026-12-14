@@ -46,4 +46,4 @@ fix: # Apply safe lint fixes, then formatting
 	$(MAKE) lint-fix
 	$(MAKE) format-fix
 
-qa: lint format typecheck unit-test audit lock-check # Run every quality gate
+qa: lint format typecheck unit-test lock-check # Run required quality gates

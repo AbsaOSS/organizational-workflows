@@ -96,7 +96,7 @@ permissions:
 jobs:
   aquasec-scan-to-issues:
     name: AquaSec Scan to Issues
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,6 +110,7 @@ jobs:
         uses: ./org-workflows/.github/actions/setup-python-env
         with:
           working-directory: org-workflows
+          install-dev: "false"
 
       - name: Create issues from security alerts
         env:

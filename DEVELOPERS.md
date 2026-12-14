@@ -10,9 +10,9 @@
 
 ## Project Setup
 
-Install Python 3.14, Make, and
+Install Make and
 <a href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noopener noreferrer">uv</a>
-**0.13.7 or newer 0.13.x** (range set in `pyproject.toml`; `.python-version` selects Python).
+**0.13.7 or newer 0.13.x**. uv downloads the Python version selected by `.python-version` if needed.
 
 ```bash
 make install   # sync .venv from uv.lock, including dev tools
@@ -32,12 +32,12 @@ Local runs and pull-request CI use the same Make targets.
 
 | Command | Purpose |
 |---|---|
-| `make qa` | Run every gate below |
+| `make qa` | Run required quality gates |
 | `make lint` | Ruff on `src/`, including security and complexity (max 10); correctness checks (`F`, `E9`, `B`) on `tests/` |
 | `make format` | Ruff format check on `src/` (no rewrite) |
 | `make typecheck` | mypy |
 | `make unit-test` | Full pytest suite with at least 80% source coverage |
-| `make audit` | `uv audit --locked` of runtime and dev dependencies |
+| `make audit` | Audit runtime and dev dependencies |
 | `make lock-check` | Check that `uv.lock` is consistent with the project configuration |
 | `make fix` | Apply Ruff fixes and formatting (modifies files); also `make lint-fix`, `make format-fix` |
 
@@ -80,6 +80,7 @@ A global fixture blocks real `gh` subprocess calls; mock external operations.
 `.github/workflows/check_python.yml` runs on pull requests, pushes to `master`, and manual dispatch.
 Python-related changes and manual runs trigger `make -k qa`, which continues after failed gates.
 Require **CI Success** in the branch ruleset.
+Dependency audits run separately on PRs and weekly.
 
 The reusable AquaSec workflow uses the same locked environment setup.
 

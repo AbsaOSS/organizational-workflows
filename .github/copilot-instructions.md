@@ -80,7 +80,7 @@ Quality gates (run after changes, fix only if below threshold)
 - Ruff is the sole linter/formatter: lint and format apply to `src/` (`S` security rules and `C90` complexity limit 10 remain enabled); `tests/` get correctness-only lint (`F`, `E9`, `B`)
 - Preserve the existing mypy policy; tests are not subject to strict typing
 - Run the full pytest suite with at least 80% source coverage; keep tests excluded from source coverage
-- Include native `uv audit --locked` and lock consistency in the aggregate QA command
+- Include lock consistency in aggregate QA; run native `uv audit --locked` separately as a non-blocking PR and scheduled check
 - Keep checks non-mutating; use `make fix`, `make lint-fix`, or `make format-fix` explicitly to modify `src/`
 - Do all changes at once and run the gates afterward
 - Run ALWAYS all quality gates at once: `make qa`

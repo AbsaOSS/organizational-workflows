@@ -1,0 +1,376 @@
+#
+# Copyright 2026 ABSA Group Limited
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+# Reusable workflow – validates pull request properties against configurable requirements.
+
+name: Check PR Requirements
+
+on:
+  workflow_call:
+    inputs:
+      check-title:
+        description: "Enable PR title format check"
+        required: false
+        type: boolean
+        default: true
+
+      check-description:
+        description: "Enable PR description presence check"
+        required: false
+        type: boolean
+        default: true
+
+      check-issue-reference:
+        description: "Enable issue reference check"
+        required: false
+        type: boolean
+        default: true
+
+      check-release-notes:
+        description: "Enable release notes presence check (uses AbsaOSS/release-notes-presence-check)"
+        required: false
+        type: boolean
+        default: false
+
+      check-branch-name:
+        description: "Enable branch name convention check"
+        required: false
+        type: boolean
+        default: false
+
+      check-pr-size:
+        description: "Enable PR size limit check"
+        required: false
+        type: boolean
+        default: false
+
+      check-label:
+        description: "Enable label presence check"
+        required: false
+        type: boolean
+        default: false
+
+      check-target-branch:
+        description: "Enable target branch validation"
+        required: false
+        type: boolean
+        default: false
+
+      title-formats:
+        description: "Comma-separated allowed title formats, pass if any matches: conventional, issue-number (#123: Title or 123 - Title), custom (uses title-pattern)"
+        required: false
+        type: string
+        default: "conventional"
+
+      title-types:
+        description: "Comma-separated allowed conventional commit types (conventional format)"
+        required: false
+        type: string
+        default: "feat,fix,docs,style,refactor,perf,test,build,ci,chore,revert"
+
+      title-scopes:
+        description: "Comma-separated allowed scopes (conventional format; empty = any scope allowed)"
+        required: false
+        type: string
+        default: ""
+
+      title-pattern:
+        description: "Regex the title must match (custom format)"
+        required: false
+        type: string
+        default: ""
+
+      title-require-scope:
+        description: "Require a scope in conventional titles, e.g. feat(api): ..."
+        required: false
+        type: boolean
+        default: false
+
+      title-max-length:
+        description: "Maximum title length in characters, applied to every format (empty = unlimited)"
+        required: false
+        type: string
+        default: ""
+
+      description-min-length:
+        description: "Minimum PR description length in characters"
+        required: false
+        type: string
+        default: "20"
+
+      description-required-sections:
+        description: "Comma-separated headings that must appear in the PR body, e.g. '## Release Notes' (empty = none)"
+        required: false
+        type: string
+        default: ""
+
+      description-ignore-comments:
+        description: "Ignore <!-- --> comments (e.g. PR template hints) when checking the description"
+        required: false
+        type: boolean
+        default: false
+
+      description-require-section-content:
+        description: "Each required section must be a heading line followed by text before the next heading"
+        required: false
+        type: boolean
+        default: false
+
+      issue-reference-require-keyword:
+        description: "Only keyword issue references count, e.g. 'Fixes #123', 'Closes AB#12345'"
+        required: false
+        type: boolean
+        default: false
+
+      branch-pattern:
+        description: "Full regex override for valid branch names"
+        required: false
+        type: string
+        default: "^(feature|bugfix|hotfix|release|support|chore|docs|ci|dependabot)/[a-zA-Z0-9._/-]+$"
+
+      branch-require-ticket:
+        description: "Require a ticket after the branch prefix, e.g. feature/123-user-login"
+        required: false
+        type: boolean
+        default: false
+
+      branch-ticket-pattern:
+        description: "Regex the branch must match when branch-require-ticket is true (default: numeric ticket after prefix, e.g. feature/123-user-login). Override for schemes like feature/PROJ-123-..."
+        required: false
+        type: string
+        default: "^[^/]+/[0-9]+-"
+
+      max-files-changed:
+        description: "Maximum number of files changed allowed"
+        required: false
+        type: string
+        default: "50"
+
+      max-lines-changed:
+        description: "Maximum number of changed lines (additions + deletions) allowed (empty = no limit)"
+        required: false
+        type: string
+        default: ""
+
+      required-labels:
+        description: "Comma-separated list of required labels (empty = at least one label)"
+        required: false
+        type: string
+        default: ""
+
+      allowed-target-branches:
+        description: "Comma-separated list of allowed target branches; glob patterns supported, e.g. 'main,support/*'; empty = the repository's default branch"
+        required: false
+        type: string
+        default: ""
+
+      allow-stacked-prs:
+        description: "Also allow a target branch that is the head of another open PR in the same stack, so stacked PRs pass the target branch check"
+        required: false
+        type: boolean
+        default: true
+
+      annotations:
+        description: "Emit an error/warning annotation per failed check, shown in the PR checks UI"
+        required: false
+        type: boolean
+        default: true
+
+      comment-on-failure:
+        description: "Keep one PR comment with the summary while checks fail and delete it once they pass or are skipped (needs pull-requests: write; set false to opt out)"
+        required: false
+        type: boolean
+        default: true
+
+      skip-actors:
+        description: "Comma-separated PR-author logins that bypass all checks (e.g. bots). Empty = no bypass."
+        required: false
+        type: string
+        default: ""
+
+      skip-labels:
+        description: "Comma-separated PR labels that bypass all checks. Empty = no bypass."
+        required: false
+        type: string
+        default: ""
+
+      warn-checks:
+        description: "Comma-separated check ids whose failures are warnings and do not fail the job"
+        required: false
+        type: string
+        default: ""
+
+      release-notes-tag:
+        description: "Tag to look for in PR body for release notes"
+        required: false
+        type: string
+        default: "## [Rr]elease [Nn]otes"
+
+      release-notes-skip-labels:
+        description: "Labels that skip the release notes check"
+        required: false
+        type: string
+        default: "no RN"
+
+      release-notes-skip-placeholders:
+        description: "Placeholder strings that indicate missing release notes"
+        required: false
+        type: string
+        default: "TBD"
+
+    outputs:
+      result:
+        description: "Overall result: pass or fail"
+        value: ${{ jobs.check-pr-requirements.outputs.result }}
+      pass-count:
+        description: "Number of checks that passed"
+        value: ${{ jobs.check-pr-requirements.outputs.pass-count }}
+      fail-count:
+        description: "Number of checks that failed"
+        value: ${{ jobs.check-pr-requirements.outputs.fail-count }}
+      warn-count:
+        description: "Number of checks reported as warnings"
+        value: ${{ jobs.check-pr-requirements.outputs.warn-count }}
+      total-count:
+        description: "Total number of checks run"
+        value: ${{ jobs.check-pr-requirements.outputs.total-count }}
+      failed-checks:
+        description: "Comma-separated ids of checks that failed (e.g. title,pr-size)"
+        value: ${{ jobs.check-pr-requirements.outputs.failed-checks }}
+      summary:
+        description: "Markdown summary of the check results"
+        value: ${{ jobs.check-pr-requirements.outputs.summary }}
+      skipped:
+        description: "true when all checks were bypassed by skip-actors or skip-labels"
+        value: ${{ jobs.check-pr-requirements.outputs.skipped }}
+      skip-reason:
+        description: "Why the checks were bypassed (empty when not skipped)"
+        value: ${{ jobs.check-pr-requirements.outputs.skip-reason }}
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  check-pr-requirements:
+    name: Check PR Requirements
+    runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.checks.outputs.result }}
+      pass-count: ${{ steps.checks.outputs.pass-count }}
+      fail-count: ${{ steps.checks.outputs.fail-count }}
+      warn-count: ${{ steps.checks.outputs.warn-count }}
+      total-count: ${{ steps.checks.outputs.total-count }}
+      failed-checks: ${{ steps.checks.outputs.failed-checks }}
+      summary: ${{ steps.checks.outputs.summary }}
+      skipped: ${{ steps.checks.outputs.skipped }}
+      skip-reason: ${{ steps.checks.outputs.skip-reason }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AbsaOSS/organizational-workflows
+          ref: ${{ job.workflow_sha }}
+          path: org-workflows
+          persist-credentials: false
+
+      - name: Set up uv and Python
+        uses: ./org-workflows/.github/actions/setup-python-env
+        with:
+          working-directory: org-workflows
+          install-dev: "false"
+
+      - name: Detect bypass
+        id: bypass
+        if: inputs.check-release-notes
+        working-directory: org-workflows
+        env:
+          PYTHONPATH: src
+          INPUT_PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          INPUT_SKIP_ACTORS: ${{ inputs.skip-actors }}
+          INPUT_SKIP_LABELS: ${{ inputs.skip-labels }}
+          INPUT_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: uv run --no-sync python -m check_pr_requirements detect-bypass
+
+      # Runs before the checks, which report its outcome in the shared summary
+      - name: Check release notes
+        id: release-notes
+        if: inputs.check-release-notes && steps.bypass.outputs.bypassed != 'true'
+        continue-on-error: true
+        uses: AbsaOSS/release-notes-presence-check@8e586b26a5e27f899ee8590a5d988fd4780a3dbf # v0.4.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          github-repository: ${{ github.repository }}
+          pr-number: ${{ github.event.pull_request.number }}
+          title: ${{ inputs.release-notes-tag }}
+          skip-labels: ${{ inputs.release-notes-skip-labels }}
+          skip-placeholders: ${{ inputs.release-notes-skip-placeholders }}
+
+      # Also updates the failure comment, including on bypassed runs so a stale one is removed
+      - name: Run PR checks
+        id: checks
+        working-directory: org-workflows
+        env:
+          PYTHONPATH: src
+          INPUT_PR_TITLE: ${{ github.event.pull_request.title }}
+          INPUT_PR_BODY: ${{ github.event.pull_request.body }}
+          INPUT_PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          INPUT_PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          INPUT_SKIP_ACTORS: ${{ inputs.skip-actors }}
+          INPUT_SKIP_LABELS: ${{ inputs.skip-labels }}
+          INPUT_ANNOTATIONS: ${{ inputs.annotations }}
+          INPUT_COMMENT_ON_FAILURE: ${{ inputs.comment-on-failure }}
+          GH_TOKEN: ${{ github.token }}
+          INPUT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          INPUT_TARGET_BRANCH: ${{ github.event.pull_request.base.ref }}
+          INPUT_FILES_CHANGED: ${{ github.event.pull_request.changed_files }}
+          INPUT_ADDITIONS: ${{ github.event.pull_request.additions }}
+          INPUT_DELETIONS: ${{ github.event.pull_request.deletions }}
+          INPUT_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          INPUT_CHECK_TITLE: ${{ inputs.check-title }}
+          INPUT_CHECK_DESCRIPTION: ${{ inputs.check-description }}
+          INPUT_CHECK_ISSUE_REFERENCE: ${{ inputs.check-issue-reference }}
+          INPUT_CHECK_BRANCH_NAME: ${{ inputs.check-branch-name }}
+          INPUT_CHECK_PR_SIZE: ${{ inputs.check-pr-size }}
+          INPUT_CHECK_LABEL: ${{ inputs.check-label }}
+          INPUT_CHECK_TARGET_BRANCH: ${{ inputs.check-target-branch }}
+          INPUT_CHECK_RELEASE_NOTES: ${{ inputs.check-release-notes }}
+          INPUT_TITLE_FORMATS: ${{ inputs.title-formats }}
+          INPUT_TITLE_TYPES: ${{ inputs.title-types }}
+          INPUT_TITLE_SCOPES: ${{ inputs.title-scopes }}
+          INPUT_TITLE_PATTERN: ${{ inputs.title-pattern }}
+          INPUT_TITLE_REQUIRE_SCOPE: ${{ inputs.title-require-scope }}
+          INPUT_TITLE_MAX_LENGTH: ${{ inputs.title-max-length }}
+          INPUT_DESCRIPTION_MIN_LENGTH: ${{ inputs.description-min-length }}
+          INPUT_DESCRIPTION_REQUIRED_SECTIONS: ${{ inputs.description-required-sections }}
+          INPUT_DESCRIPTION_IGNORE_COMMENTS: ${{ inputs.description-ignore-comments }}
+          INPUT_DESCRIPTION_REQUIRE_SECTION_CONTENT: ${{ inputs.description-require-section-content }}
+          INPUT_ISSUE_REFERENCE_REQUIRE_KEYWORD: ${{ inputs.issue-reference-require-keyword }}
+          INPUT_BRANCH_PATTERN: ${{ inputs.branch-pattern }}
+          INPUT_BRANCH_REQUIRE_TICKET: ${{ inputs.branch-require-ticket }}
+          INPUT_BRANCH_TICKET_PATTERN: ${{ inputs.branch-ticket-pattern }}
+          INPUT_MAX_FILES_CHANGED: ${{ inputs.max-files-changed }}
+          INPUT_MAX_LINES_CHANGED: ${{ inputs.max-lines-changed }}
+          INPUT_REQUIRED_LABELS: ${{ inputs.required-labels }}
+          INPUT_ALLOWED_TARGET_BRANCHES: ${{ inputs.allowed-target-branches }}
+          INPUT_REPO_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          INPUT_ALLOW_STACKED_PRS: ${{ inputs.allow-stacked-prs }}
+          INPUT_WARN_CHECKS: ${{ inputs.warn-checks }}
+          INPUT_RELEASE_NOTES_TAG: ${{ inputs.release-notes-tag }}
+          INPUT_RELEASE_NOTES_SKIP_LABELS: ${{ inputs.release-notes-skip-labels }}
+          INPUT_RELEASE_NOTES_OUTCOME: ${{ steps.release-notes.outcome }}
+        run: uv run --no-sync python -m check_pr_requirements

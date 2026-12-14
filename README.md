@@ -9,6 +9,7 @@ A collection of reusable GitHub Actions workflows with Python automation backend
 | Solution     | Description                                                                                              | Docs                             |
 |--------------|----------------------------------------------------------------------------------------------------------|----------------------------------|
 | **Security** | Turns Code Scanning alerts (e.g. AquaSec) into a managed GitHub Issues backlog with lifecycle automation | [README](src/security/README.md) |
+| **Check PR Requirements** | Validates pull request title, description, issue reference, release notes, branch name, size, labels and target branch | [Docs](docs/check-pr-requirements/check-pr-requirements.md) |
 
 ---
 
@@ -19,7 +20,9 @@ A collection of reusable GitHub Actions workflows with Python automation backend
 src/
   core/                     # shared utilities (GitHub API, config, helpers)
   security/                 # security automation scripts & modules
+  check_pr_requirements/    # pull request requirement checks
 docs/
+  check-pr-requirements/    # workflow usage documentation
   security/                 # business-level documentation & example workflows
 tests/                      # all tests (mirrors src/ structure)
 ```

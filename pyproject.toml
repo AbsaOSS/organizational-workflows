@@ -13,7 +13,9 @@ dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "pytest-mock>=3.17.0",
+    "pyyaml>=6.0.4",
     "ruff>=0.16.2",
+    "types-pyyaml>=6.0.12.20261122",
     "types-requests>=2.33.0.20261030",
 ]
 
@@ -44,17 +46,24 @@ convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 "src/security/issues/templates.py" = ["W291"]
+# Every check implements one protocol and ignores the arguments it does not need.
+"src/check_pr_requirements/checks/*.py" = ["ARG002"]
+# The only subprocess call runs gh by absolute path with an argument list and no shell.
+"src/check_pr_requirements/adapters/gh.py" = ["S603"]
+# Workflow commands must reach stdout verbatim, not through the logging formatter.
+"src/check_pr_requirements/adapters/actions.py" = ["T201"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
 
 [tool.ruff.lint.isort]
-known-first-party = ["core", "security"]
+known-first-party = ["check_pr_requirements", "core", "security"]
 lines-after-imports = 2
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "tests/check_pr_requirements"]
 addopts = ["--import-mode=importlib"]
+markers = ["unit: fast tests without I/O beyond temporary files"]
 
 [tool.coverage.run]
 omit = ["tests/*"]

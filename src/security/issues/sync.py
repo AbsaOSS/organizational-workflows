@@ -14,12 +14,10 @@
 # limitations under the License.
 #
 
-"""Core sync orchestration – builds the issue_index, matches alerts to
-existing issues, creates / updates / reopens parent and child issues,
-and labels orphaned issues for closure.
+"""Orchestrate Security Issue synchronization.
 
-This is the main business-logic module that ties together all other
-``issues.*`` modules.
+Build the Issue Index, perform Matching, synchronize Parent and Child Issues, and close resolved Issues.
+This is the main business-logic module that ties together the other ``issues.*`` modules.
 """
 
 import logging
@@ -28,21 +26,21 @@ from collections import Counter
 from core.helpers import normalize_path
 from core.models import Issue
 from core.rendering import render_markdown_template, strip_na_sections
-
 from security.alerts.models import Alert, split_aquasec_fingerprint
-from security.trackers.base import PrioritySink, Tracker
 from security.constants import (
     DRY_RUN_PREFIX,
     LABEL_EPIC,
     LABEL_SCOPE_SECURITY,
     LABEL_TYPE_AQUASEC,
     LOGGING_PREFIX,
+    MIN_SEVERITY_DEFAULT,
+    SECMETA_KEYS_CHILD,
+    SECMETA_KEYS_PARENT,
     SECMETA_TYPE_CHILD,
     SECMETA_TYPE_PARENT,
-    SECMETA_KEYS_PARENT,
-    SECMETA_KEYS_CHILD,
-    MIN_SEVERITY_DEFAULT,
 )
+from security.trackers.base import PrioritySink, Tracker
+
 from .builder import (
     build_child_issue_body,
     build_issue_title,
@@ -51,12 +49,12 @@ from .builder import (
     build_parent_template_values,
 )
 from .models import (
+    SEVERITY_ORDER,
     AlertContext,
     ChildMatchResult,
-    IssueIndex,
     IssueChange,
+    IssueIndex,
     ParentOriginalBodies,
-    SEVERITY_ORDER,
     SyncContext,
     SyncResult,
     SyncStats,
@@ -65,6 +63,9 @@ from .models import (
 from .secmeta import load_secmeta, render_secmeta, replace_secmeta
 from .summary import render_sync_summary
 from .templates import PARENT_BODY_TEMPLATE
+
+
+logger = logging.getLogger(__name__)
 
 
 def _fingerprint_base(identity_key: str) -> str | None:
@@ -208,7 +209,8 @@ def _child_match_signature(issue: Issue) -> tuple[str, str, str]:
     return identity, alert_hash, display
 
 
-def _shared_hash_matches(
+# TODO: Reduce cyclomatic complexity (C901) by decomposing this function; see #164.
+def _shared_hash_matches(  # noqa: C901
     alerts: dict[int, Alert], issue_index: IssueIndex, result: ChildMatchResult, *, want_open: bool, dry_run: bool
 ) -> set[int]:
     """Reach every shared-hash owner using existing identity and rendered display evidence."""
@@ -276,7 +278,7 @@ def _shared_hash_matches(
         if remaining and unresolved:
             result.unresolved_keys.update(unresolved)
             result.protected_children.extend(remaining)
-            logging.warning(
+            logger.warning(
                 "%sUnresolved ownership for AquaSec response Result Hash %s (Category %s, Rule %s); "
                 "differing parsed fields: %s; candidate Child Issues %s left unchanged; "
                 "no replacement creation or closure; needs review",
@@ -289,7 +291,7 @@ def _shared_hash_matches(
                 ", ".join(f"#{issue.number}" for issue in sorted(remaining, key=lambda issue: issue.number)),
             )
         else:
-            logging.info(
+            logger.info(
                 "%sResolved shared Result Hash %s for %d separate Alerts using Finding Identity and display evidence "
                 "(%d existing Children matched)",
                 prefix,
@@ -300,7 +302,8 @@ def _shared_hash_matches(
     return handled
 
 
-def resolve_child_matches(
+# TODO: Reduce cyclomatic complexity (C901) by decomposing this function; see #164.
+def resolve_child_matches(  # noqa: C901
     alerts: dict[int, Alert], issue_index: IssueIndex, *, dry_run: bool = False
 ) -> ChildMatchResult:
     """Match every alert of the scan to at most one existing child issue, each issue claimed once.
@@ -403,7 +406,7 @@ def maybe_reopen_parent_issue(
     parent_severity = severity or load_secmeta(parent_issue.body).get("severity")
 
     if dry_run:
-        logging.info(
+        logger.info(
             "%sWould reopen parent issue #%d %s",
             DRY_RUN_PREFIX,
             parent_issue.number,
@@ -416,12 +419,13 @@ def maybe_reopen_parent_issue(
 
     if tracker.set_state(repo, parent_issue.number, "open"):
         parent_issue.state = "open"
-        logging.info("%sReopened parent issue #%d %s", LOGGING_PREFIX, parent_issue.number, rule_id)
+        logger.info("%sReopened parent issue #%d %s", LOGGING_PREFIX, parent_issue.number, rule_id)
         stats.parents_reopened += 1
         bump_severity(stats.parents_reopened_by_severity, parent_severity)
 
 
-def _close_resolved_parent_issues(
+# TODO: Reduce cyclomatic complexity (C901) by decomposing this function; see #164.
+def _close_resolved_parent_issues(  # noqa: C901
     tracker: Tracker,
     issue_index: IssueIndex,
     *,
@@ -460,13 +464,13 @@ def _close_resolved_parent_issues(
         if not repo and child_issues:
             repo = load_secmeta(child_issues[0].body).get("repo", "").strip()
         if not repo:
-            logging.debug("Skip closing parent issue #%d: no repo in secmeta", parent_issue.number)
+            logger.debug("Skip closing parent issue #%d: no repo in secmeta", parent_issue.number)
             continue
 
         parent_severity = parent_secmeta.get("severity")
 
         if dry_run:
-            logging.info(
+            logger.info(
                 "%sWould close parent issue #%d (all children resolved)",
                 DRY_RUN_PREFIX,
                 parent_issue.number,
@@ -477,7 +481,7 @@ def _close_resolved_parent_issues(
             continue
 
         if tracker.set_state(repo, parent_issue.number, "closed"):
-            logging.info(
+            logger.info(
                 "%sClosed parent issue #%d (all children resolved)",
                 LOGGING_PREFIX,
                 parent_issue.number,
@@ -487,7 +491,8 @@ def _close_resolved_parent_issues(
             bump_severity(stats.parents_closed_by_severity, parent_severity)
 
 
-def ensure_parent_issue(
+# TODO: Reduce cyclomatic complexity (C901) by decomposing this function; see #164.
+def ensure_parent_issue(  # noqa: C901
     tracker: Tracker,
     alert: Alert,
     issues: dict[int, Issue],
@@ -546,8 +551,8 @@ def ensure_parent_issue(
         if tracker.comparable_title(expected_title) != tracker.comparable_title(existing.title or ""):
             if dry_run:
                 existing.title = expected_title
-                logging.info("%sWould update parent issue #%d title", DRY_RUN_PREFIX, existing.number)
-                logging.debug(
+                logger.info("%sWould update parent issue #%d title", DRY_RUN_PREFIX, existing.number)
+                logger.debug(
                     "%sWould update title for parent issue #%d to %s", DRY_RUN_PREFIX, existing.number, expected_title
                 )
                 stats.parents_title_updated += 1
@@ -555,8 +560,8 @@ def ensure_parent_issue(
             else:
                 if tracker.set_title(repo_full, existing.number, expected_title):
                     existing.title = expected_title
-                    logging.info("%sUpdated parent issue #%d title", LOGGING_PREFIX, existing.number)
-                    logging.debug("New updated title for parent issue #%d: %s", existing.number, expected_title)
+                    logger.info("%sUpdated parent issue #%d title", LOGGING_PREFIX, existing.number)
+                    logger.debug("New updated title for parent issue #%d: %s", existing.number, expected_title)
                     stats.parents_title_updated += 1
                     bump_severity(stats.parents_title_updated_by_severity, severity_stored)
 
@@ -569,14 +574,14 @@ def ensure_parent_issue(
     body = build_parent_issue_body(alert)
     labels = [LABEL_SCOPE_SECURITY, LABEL_TYPE_AQUASEC, LABEL_EPIC]
     if dry_run:
-        logging.info(
+        logger.info(
             "%sWould create parent issue for rule %s (severity: %s)",
             DRY_RUN_PREFIX,
             rule_id,
             alert.metadata.severity,
         )
         if logging.getLogger().isEnabledFor(logging.DEBUG):
-            logging.debug("%sWould create parent issue for rule %s with body:\n%s", DRY_RUN_PREFIX, rule_id, body)
+            logger.debug("%sWould create parent issue for rule %s with body:\n%s", DRY_RUN_PREFIX, rule_id, body)
         stats.parents_created += 1
         bump_severity(stats.parents_created_by_severity, alert.metadata.severity)
         placeholder = Issue(number=0, state="open", title=title, body=body)
@@ -590,7 +595,7 @@ def ensure_parent_issue(
     created = Issue(number=num, state="open", title=title, body=body)
     issues[num] = created
     issue_index.parent_by_rule_id[rule_id] = created
-    logging.info("%sCreated parent issue #%d for rule %s", LOGGING_PREFIX, num, rule_id)
+    logger.info("%sCreated parent issue #%d for rule %s", LOGGING_PREFIX, num, rule_id)
     stats.parents_created += 1
     bump_severity(stats.parents_created_by_severity, alert.metadata.severity)
 
@@ -648,7 +653,7 @@ def _handle_new_child_issue(
     title = build_issue_title(ctx.rule_description, ctx.identity_key, ctx.severity)
 
     if sync.dry_run:
-        logging.info(
+        logger.info(
             "%sWould create child issue for alert FP=%s (rule: %s, severity: %s)",
             DRY_RUN_PREFIX,
             ctx.identity_key[:8],
@@ -656,11 +661,11 @@ def _handle_new_child_issue(
             ctx.severity,
         )
         if parent_issue is None and ctx.rule_id:
-            logging.debug("No parent issue yet for rule_id=%s. Link will happen on next sync", ctx.rule_id)
+            logger.debug("No parent issue yet for rule_id=%s. Link will happen on next sync", ctx.rule_id)
         sync.stats.children_created += 1
         bump_severity(sync.stats.children_created_by_severity, ctx.severity)
         if logging.getLogger().isEnabledFor(logging.DEBUG):
-            logging.debug(
+            logger.debug(
                 "%sWould create child issue for alert FP=%s with body:\n%s", DRY_RUN_PREFIX, ctx.identity_key[:8], body
             )
 
@@ -692,7 +697,7 @@ def _handle_new_child_issue(
     if num is None:
         return
 
-    logging.info("%sCreated child issue #%d for alert FP=%s", LOGGING_PREFIX, num, ctx.identity_key[:8])
+    logger.info("%sCreated child issue #%d for alert FP=%s", LOGGING_PREFIX, num, ctx.identity_key[:8])
     sync.stats.children_created += 1
     bump_severity(sync.stats.children_created_by_severity, ctx.severity)
     created = Issue(number=num, state="open", title=title, body=body)
@@ -719,11 +724,11 @@ def _handle_new_child_issue(
             severity=ctx.severity,
         )
         if sync.tracker.link_child(ctx.repo, parent_issue.number, num):
-            logging.debug(
+            logger.debug(
                 "Added link child issue #%d to parent #%d (alert FP=%s)", num, parent_issue.number, ctx.identity_key[:8]
             )
         else:
-            logging.warning(
+            logger.warning(
                 "Failed to link child issue #%d to parent #%d (alert FP=%s)",
                 num,
                 parent_issue.number,
@@ -752,11 +757,11 @@ def _maybe_reopen_child(
     if sync.dry_run:
         reopened = True
         child_issue.state = "open"
-        logging.info("%sWould reopen child issue #%d", DRY_RUN_PREFIX, child_issue.number)
+        logger.info("%sWould reopen child issue #%d", DRY_RUN_PREFIX, child_issue.number)
     elif sync.tracker.set_state(ctx.repo, child_issue.number, "open"):
         reopened = True
         child_issue.state = "open"
-        logging.info("%sReopened child issue #%d", LOGGING_PREFIX, child_issue.number)
+        logger.info("%sReopened child issue #%d", LOGGING_PREFIX, child_issue.number)
 
     if reopened:
         sync.stats.children_reopened += 1
@@ -804,9 +809,7 @@ def _merge_child_secmeta(
             "severity": ctx.severity,
         }
     )
-    secmeta = {k: v for k, v in secmeta.items() if k in SECMETA_KEYS_CHILD}
-
-    return secmeta
+    return {k: v for k, v in secmeta.items() if k in SECMETA_KEYS_CHILD}
 
 
 def _rebuild_and_apply_child_body(
@@ -822,9 +825,9 @@ def _rebuild_and_apply_child_body(
 
     if sync.tracker.comparable_body(new_body) != sync.tracker.comparable_body(child_issue.body):
         if sync.dry_run:
-            logging.info("%sWould update child issue #%d body", DRY_RUN_PREFIX, child_issue.number)
+            logger.info("%sWould update child issue #%d body", DRY_RUN_PREFIX, child_issue.number)
             if logging.getLogger().isEnabledFor(logging.DEBUG):
-                logging.debug(
+                logger.debug(
                     "%sWould update child issue #%d body to:\n%s", DRY_RUN_PREFIX, child_issue.number, new_body
                 )
             sync.stats.children_body_updated += 1
@@ -832,7 +835,7 @@ def _rebuild_and_apply_child_body(
         else:
             if sync.tracker.set_body(ctx.repo, child_issue.number, new_body):
                 child_issue.body = new_body
-                logging.info("%sUpdated child issue #%d body", LOGGING_PREFIX, child_issue.number)
+                logger.info("%sUpdated child issue #%d body", LOGGING_PREFIX, child_issue.number)
                 sync.stats.children_body_updated += 1
                 bump_severity(sync.stats.children_body_updated_by_severity, ctx.severity)
 
@@ -847,8 +850,8 @@ def _sync_child_title(
     expected_title = build_issue_title(ctx.rule_description, ctx.identity_key, ctx.severity)
     if sync.tracker.comparable_title(expected_title) != sync.tracker.comparable_title(child_issue.title or ""):
         if sync.dry_run:
-            logging.info("%sWould update child issue #%d title", DRY_RUN_PREFIX, child_issue.number)
-            logging.debug(
+            logger.info("%sWould update child issue #%d title", DRY_RUN_PREFIX, child_issue.number)
+            logger.debug(
                 "%sWould update title for child issue #%d to %s", DRY_RUN_PREFIX, child_issue.number, expected_title
             )
             sync.stats.children_title_updated += 1
@@ -856,8 +859,8 @@ def _sync_child_title(
         else:
             if sync.tracker.set_title(ctx.repo, child_issue.number, expected_title):
                 child_issue.title = expected_title
-                logging.info("%sUpdated child issue #%d title", LOGGING_PREFIX, child_issue.number)
-                logging.debug("New updated title for child issue #%d: %s", child_issue.number, expected_title)
+                logger.info("%sUpdated child issue #%d title", LOGGING_PREFIX, child_issue.number)
+                logger.debug("New updated title for child issue #%d: %s", child_issue.number, expected_title)
                 sync.stats.children_title_updated += 1
                 bump_severity(sync.stats.children_title_updated_by_severity, ctx.severity)
 
@@ -881,7 +884,7 @@ def _ensure_child_linked_to_parent(
         return
 
     if sync.dry_run:
-        logging.info(
+        logger.info(
             "%sWould relink child issue #%d to parent #%d (alert FP=%s)",
             DRY_RUN_PREFIX,
             child_issue.number,
@@ -893,7 +896,7 @@ def _ensure_child_linked_to_parent(
         return
 
     if sync.tracker.link_child(ctx.repo, parent_issue.number, child_issue.number):
-        logging.info(
+        logger.info(
             "%sRelinked child issue #%d to parent #%d (alert FP=%s)",
             LOGGING_PREFIX,
             child_issue.number,
@@ -903,7 +906,7 @@ def _ensure_child_linked_to_parent(
         cache[parent_issue.number].add(child_issue.number)
         sync.stats.children_relinked += 1
     else:
-        logging.warning(
+        logger.warning(
             "Failed to relink child issue #%d to parent #%d (alert FP=%s)",
             child_issue.number,
             parent_issue.number,
@@ -1023,16 +1026,14 @@ def _flush_parent_body_updates(
         if tracker.comparable_body(parent_issue.body) != tracker.comparable_body(original_body):
             severity = load_secmeta(parent_issue.body).get("severity")
             if dry_run:
-                logging.info("%sWould update parent issue #%d body", DRY_RUN_PREFIX, num)
+                logger.info("%sWould update parent issue #%d body", DRY_RUN_PREFIX, num)
                 if logging.getLogger().isEnabledFor(logging.DEBUG):
-                    logging.debug(
-                        "%sWould update parent issue #%d body to:\n%s", DRY_RUN_PREFIX, num, parent_issue.body
-                    )
+                    logger.debug("%sWould update parent issue #%d body to:\n%s", DRY_RUN_PREFIX, num, parent_issue.body)
                 stats.parents_body_updated += 1
                 bump_severity(stats.parents_body_updated_by_severity, severity)
             else:
                 if tracker.set_body(repo, num, parent_issue.body):
-                    logging.info("%sUpdated parent issue #%d body", LOGGING_PREFIX, num)
+                    logger.info("%sUpdated parent issue #%d body", LOGGING_PREFIX, num)
                     stats.parents_body_updated += 1
                     bump_severity(stats.parents_body_updated_by_severity, severity)
 
@@ -1061,20 +1062,20 @@ def _close_resolved_child_issues(
     ]
 
     if not to_close:
-        logging.debug("No unmatched child issues – skipping resolved-alert closure")
+        logger.debug("No unmatched child issues – skipping resolved-alert closure")
         return
 
-    logging.info("%sDetected %d child issue/s with no matching alert", LOGGING_PREFIX, len(to_close))
+    logger.info("%sDetected %d child issue/s with no matching alert", LOGGING_PREFIX, len(to_close))
 
     for child_issue in to_close:
         secmeta = load_secmeta(child_issue.body)
         repo = secmeta.get("repo", "")
         if not repo:
-            logging.debug("Skipping closure for issue #%d: no repo in secmeta", child_issue.number)
+            logger.debug("Skipping closure for issue #%d: no repo in secmeta", child_issue.number)
             continue
         severity = secmeta.get("severity")
         if dry_run:
-            logging.info(
+            logger.info(
                 "%sWould close issue #%d (finding no longer detected in scan)",
                 DRY_RUN_PREFIX,
                 child_issue.number,
@@ -1084,7 +1085,7 @@ def _close_resolved_child_issues(
             bump_severity(stats.children_closed_by_severity, severity)
             _record_closed_for_notification(issue_changes, child_issue.number, repo=repo, secmeta=secmeta)
         elif tracker.set_state(repo, child_issue.number, "closed"):
-            logging.info(
+            logger.info(
                 "%sClosed issue #%d (finding no longer detected in scan)",
                 LOGGING_PREFIX,
                 child_issue.number,
@@ -1102,7 +1103,7 @@ def _record_closed_for_notification(
     repo: str,
     secmeta: dict[str, str],
 ) -> None:
-    """Record a closed child issue for notification"""
+    """Record a closed child issue for notification."""
     if issue_changes is None:
         return
 
@@ -1158,9 +1159,9 @@ def _refresh_child_identity(alert: Alert, child_issue: Issue | None, sync: SyncC
     secmeta.update(identity_values)
     new_body = replace_secmeta(child_issue.body, secmeta)
     if sync.dry_run:
-        logging.info("%sWould update child issue #%d identity bookkeeping", DRY_RUN_PREFIX, child_issue.number)
+        logger.info("%sWould update child issue #%d identity bookkeeping", DRY_RUN_PREFIX, child_issue.number)
     elif not sync.tracker.set_body(alert.repo, child_issue.number, new_body):
-        logging.warning(
+        logger.warning(
             "%sFailed to update Finding Identity for issue #%d in %s",
             LOGGING_PREFIX,
             child_issue.number,
@@ -1168,7 +1169,7 @@ def _refresh_child_identity(alert: Alert, child_issue: Issue | None, sync: SyncC
         )
         return
     else:
-        logging.info("%sUpdated child issue #%d identity bookkeeping", LOGGING_PREFIX, child_issue.number)
+        logger.info("%sUpdated child issue #%d identity bookkeeping", LOGGING_PREFIX, child_issue.number)
 
     child_issue.body = new_body
     sync.stats.children_body_updated += 1
@@ -1203,7 +1204,6 @@ def sync_alerts_and_issues(
     min_severity: str = MIN_SEVERITY_DEFAULT,
 ) -> SyncResult:
     """Sync open alerts into issues."""
-
     issue_changes: list[IssueChange] = []
     issue_index = build_issue_index(issues)
     spm = severity_priority_map or {}
@@ -1273,4 +1273,4 @@ def _log_sync_summary(stats: SyncStats, *, dry_run: bool) -> None:
     """Log the completed sync run's summary, reusing the shared pure renderer."""
     prefix = DRY_RUN_PREFIX if dry_run else LOGGING_PREFIX
     lines = render_sync_summary(stats)
-    logging.info("\n".join(prefix + line for line in lines))
+    logger.info("\n".join(prefix + line for line in lines))

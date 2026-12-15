@@ -26,6 +26,7 @@ from typing import Literal, Protocol
 from core.models import Issue
 from security.alerts.models import Alert
 
+
 ItemKind = Literal["parent", "child"]
 State = Literal["open", "closed"]
 

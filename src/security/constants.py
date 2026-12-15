@@ -18,6 +18,7 @@
 
 from dataclasses import dataclass
 
+
 LABEL_SCOPE_SECURITY = "scope:security"
 LABEL_TYPE_AQUASEC = "type:aquasec"
 LABEL_EPIC = "epic"

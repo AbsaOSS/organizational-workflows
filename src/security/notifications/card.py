@@ -26,6 +26,7 @@ from security.constants import (
 from security.issues.models import SEVERITY_ORDER, IssueChange
 from security.notifications.links import NotificationLinks
 
+
 # Returns the link of an issue, or an empty string for one that has no number yet.
 IssueUrl = Callable[[str, int], str]
 
@@ -47,7 +48,7 @@ def _severity_emoji(severity: str) -> str:
     return SEVERITY_EMOJI.get((severity or "").strip().lower(), SEVERITY_EMOJI["unknown"])
 
 
-def _text_block(text: str, **overrides: Any) -> dict[str, Any]:
+def _text_block(text: str, **overrides: object) -> dict[str, Any]:
     """Build a wrapping ``TextBlock``, the only text primitive Teams renders reliably."""
     block: dict[str, Any] = {"type": "TextBlock", "text": text, "wrap": True}
     block.update(overrides)
@@ -81,8 +82,9 @@ def _header(repo: str) -> dict[str, Any]:
 
 
 def _stat_column(label: str, value: int, rows: list[str] | None = None, hidden: int = 0) -> dict[str, Any]:
-    """Build one centered, full-width stat column: a count, its label, and optionally its own
-    issue list stacked underneath (a `\\r`-joined bullet list plus an overflow note).
+    r"""Build one centered, full-width stat column.
+
+    The count and label precede its optional issue list (a `\r`-joined bullet list and overflow note).
     """
     items: list[dict[str, Any]] = [
         _text_block(str(value), size="ExtraLarge", weight="Bolder", horizontalAlignment="Center"),
@@ -114,7 +116,7 @@ def _run_summary(issue_changes: list[IssueChange], *, cap: int, issue_url: Issue
             counts[item.state] += 1
             by_state[item.state].append(item)
 
-    for state, items in by_state.items():
+    for items in by_state.values():
         items.sort(key=lambda item: SEVERITY_ORDER.get((item.severity or "").strip().lower(), 0), reverse=True)
 
     columns = []

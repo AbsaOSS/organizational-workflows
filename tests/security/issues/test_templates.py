@@ -90,9 +90,9 @@ def test_renders_impact_and_likelihood() -> None:
         },
     }
     result = render_markdown_template(PARENT_BODY_TEMPLATE, values)
-    assert "medium" in result
-    # Both fields should render (impact and likelihood are both "medium")
-    assert result.count("medium") >= 2
+    assert "- **Impact:** medium  \n  *(" in result
+    assert "- **Likelihood:** medium  \n  *(" in result
+    assert "- **Confidence:** error  \n  *(" in result
 
 
 def test_child_contains_required_sections() -> None:

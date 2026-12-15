@@ -26,6 +26,7 @@ import requests
 
 from security.constants import AQUA_AUTH_URL, HTTP_TIMEOUT, LOGGING_PREFIX
 
+
 logger = logging.getLogger(__name__)
 
 

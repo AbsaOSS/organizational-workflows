@@ -36,6 +36,7 @@ from security.notifications.card import build_message_payload, build_security_ca
 from security.notifications.links import NotificationLinks
 from security.trackers.base import Tracker
 
+
 logger = logging.getLogger(__name__)
 
 

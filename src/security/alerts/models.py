@@ -22,6 +22,7 @@ from typing import Any
 
 from security.constants import NOT_AVAILABLE
 
+
 _FINGERPRINT_ORDINAL_RE = re.compile(r"^(.+)_(\d+)$")
 
 
@@ -64,6 +65,7 @@ class AlertMetadata:
     end_line: int | None = None
 
     def __post_init__(self) -> None:
+        """Normalize parsed Rule, Severity, state, and tool fields."""
         self.rule_id = (self.rule_id or "").strip()
         self.rule_name = (self.rule_name or "").strip()
         self.rule_description = (self.rule_description or "").strip()
@@ -93,6 +95,7 @@ class AlertDetails:
     message: str = ""
 
     def __post_init__(self) -> None:
+        """Normalize the Finding Identity and optional display fields."""
         self.alert_hash = self.alert_hash.strip()
         # The Finding Identity degrades to the Result Hash whenever AquaSec gives no fingerprint.
         self.identity_key = self.identity_key.strip() or self.alert_hash
@@ -121,6 +124,7 @@ class RuleDetails:
     references: str = ""
 
     def __post_init__(self) -> None:
+        """Fill absent Rule display fields with the not-available marker."""
         _display_fields = (
             "fixed_version",
             "published_date",
@@ -146,10 +150,11 @@ class Alert:
     repo: str = ""  # injected by load_open_alerts_from_file (was _repo)
 
     def __post_init__(self) -> None:
+        """Normalize the injected GitHub repository name."""
         self.repo = self.repo.strip()
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any], *, repo: str = "") -> "Alert":
+    def from_dict(cls, d: dict[str, Any], *, repo: str = "") -> Alert:
         """Construct an Alert from a nested raw dict."""
         md = d.get("metadata") or {}
         ad = d.get("alert_details") or {}
@@ -161,7 +166,7 @@ class Alert:
             repo=repo or str(d.get("_repo", "")),
         )
 
-    def differing_fields(self, others: list["Alert"]) -> list[str]:
+    def differing_fields(self, others: list[Alert]) -> list[str]:
         """List parsed fields (except the alert number) where any of *others* differs from this Alert."""
         return [
             f"{section}.{item.name}"

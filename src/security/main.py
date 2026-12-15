@@ -16,7 +16,9 @@
 #
 
 """Orchestrator that runs the full Security pipeline.
-Pipeline: validate config -> ensure labels -> authenticate -> fetch repo ID -> fetch findings -> parse -> sync -> notify.
+
+Pipeline: validate -> ensure tracker ready -> authenticate -> fetch repo ID -> fetch findings -> parse -> sync
+-> notify.
 """
 
 import argparse
@@ -25,16 +27,16 @@ import shutil
 
 from core.config import emit_workflow_warning, parse_runner_debug, setup_logging
 from core.helpers import write_json
-
 from security.alerts.aquasec_parser import AquaSecParser
-from security.constants import LOGGING_PREFIX
 from security.config import SecurityConfig
+from security.constants import LOGGING_PREFIX
 from security.services.authenticator import AquaSecAuthenticator
 from security.services.issue_syncer import IssueSyncer
 from security.services.notification_sender import NotificationSender
 from security.services.repository_fetcher import RepositoryFetcher
 from security.services.scan_fetcher import ScanFetcher
 from security.trackers.github import GitHubTracker
+
 
 logger = logging.getLogger(__name__)
 

@@ -86,6 +86,10 @@ A run that logs every intended action and writes nothing to GitHub. Log lines us
 **Notification**:
 A single Teams Adaptive Card per run, sent only when at least one Child Issue was opened, reopened, or closed. It also reports the repository's open Child Issues per Severity.
 
+**Tracker**:
+The work-item system that holds Parent and Child Issues, reached only through the `Tracker` protocol (see Tracker seam). GitHub is the only implementation today (`GitHubTracker`).
+_Avoid_: backend, provider
+
 **Caller workflow / Reusable workflow**:
 The Caller workflow lives in a consumer repository and invokes the Reusable workflow `.github/workflows/aquasec-scan.yml` in this repository via `workflow_call`.
 
@@ -99,18 +103,31 @@ The Caller workflow lives in a consumer repository and invokes the Reusable work
 
 ## Pipeline
 
-`security/main.py` runs: validate config → ensure labels → authenticate → fetch repo ID → fetch → parse → sync → notify.
+`security/main.py` runs: validate config → ensure tracker ready → authenticate → fetch repo ID → fetch → parse → sync → notify.
 
 | Step                                                             | Owner                                                   |
 |------------------------------------------------------------------|---------------------------------------------------------|
 | Config                                                           | `security/config.py`                                    |
-| Labels (`scope:security`, `type:aquasec`, `epic`, waiver labels) | `services/label_creator.py`                             |
+| Tracker ready (`scope:security`, `type:aquasec`, `epic`, waiver labels) | `trackers/github.py` (`GitHubTracker.ensure_ready`) |
 | Auth and fetch                                                   | `services/authenticator.py`, `services/scan_fetcher.py` |
 | Repository UUID fetch                                            | `services/repository_fetcher.py`                        |
 | Parse                                                            | `alerts/aquasec_parser.py`                              |
 | Sync                                                             | `services/issue_syncer.py`, `issues/sync.py`            |
 | Notify                                                           | `services/notification_sender.py`, `notifications/`     |
-| GitHub access (via `gh`)                                         | `core/github/`                                          |
+| Tracker contract                                                 | `trackers/base.py`                                      |
+| GitHub access (via `gh`)                                         | `trackers/github.py` → `core/github/`                   |
+
+## Tracker seam
+
+- Sync (`issues/sync.py`, `services/issue_syncer.py`) and Notification (`services/notification_sender.py`, `notifications/`) reach the tracker only through the `Tracker` protocol in `trackers/base.py`. Never import `core/github/` or call `gh` from them.
+- `GitHubTracker` (`trackers/github.py`) is the only implementation and the only module under `security/` that imports `core/github/`. `main.py` builds it and passes it to `IssueSyncer` and `NotificationSender`.
+- `ensure_ready(repo, dry_run=)` replaces the former label creation step. It creates missing required labels and returns the names still missing. In dry-run it only logs and returns `[]`.
+- `list_managed` returns open and closed items keyed by integer id. Protocol contract: it raises `RuntimeError` when listing fails.
+- Item ids are `int`. `create` takes `kind="parent" | "child"`; GitHub ignores it.
+- Tracker write methods are called only in real runs. Dry-run branches stay in the sync.
+- `comparable_title` / `comparable_body` normalize values before comparison. GitHub returns them unchanged; a future tracker may need normalization.
+- `make_priority_sink` returns `None` when priorities are not configured; the sync then skips priority updates.
+- `Issue.number == 0` is the dry-run placeholder for a not-yet-created item. `issue_url` returns `""` for it and the card shows it as "(pending)".
 
 ## Lifecycle rules
 

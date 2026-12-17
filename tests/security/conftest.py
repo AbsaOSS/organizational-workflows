@@ -28,6 +28,7 @@ import pytest
 from pytest_mock import MockerFixture, MockType
 
 from security.alerts.models import Alert
+from security.trackers.base import Tracker
 
 
 # ── Raw alert payloads (read-only module-level originals) ──────────────
@@ -281,23 +282,38 @@ def collision_alerts(request: pytest.FixtureRequest, pipeline_alert: Alert, sast
 
 
 @pytest.fixture()
-def collision_issue_writes(mocker: MockerFixture) -> dict[str, MockType]:
+def tracker(mocker: MockerFixture) -> MockType:
+    """Autospec tracker whose writes succeed, whose lookups are empty and whose comparisons are identity."""
+    fake = mocker.create_autospec(Tracker, instance=True)
+    fake.display_name = "GitHub issues"
+    fake.set_state.return_value = True
+    fake.set_title.return_value = True
+    fake.set_body.return_value = True
+    fake.link_child.return_value = True
+    fake.get_children.return_value = set()
+    fake.make_priority_sink.return_value = None
+    fake.comparable_title.side_effect = lambda value: value
+    fake.comparable_body.side_effect = lambda value: value
+    fake.open_items_url.return_value = "https://example.test/issues"
+    fake.issue_url.side_effect = lambda repo, number: f"https://example.test/{repo}/issues/{number}" if number else ""
+    return fake
+
+
+@pytest.fixture()
+def collision_issue_writes(tracker: MockType) -> dict[str, MockType]:
     """Successful issue writes with persistent synthetic Sub-issue links."""
     linked: set[int] = set()
     numbers = count(100)
-    writes = {
-        name: mocker.patch(f"security.issues.sync.{name}", return_value=True)
-        for name in ("gh_issue_edit_body", "gh_issue_edit_title", "gh_issue_edit_state")
+    tracker.create.side_effect = lambda *_args, **_kwargs: next(numbers)
+    tracker.link_child.side_effect = lambda _repo, _parent, child: linked.add(child) or True
+    tracker.get_children.side_effect = lambda *_: linked.copy()
+    return {
+        "gh_issue_edit_body": tracker.set_body,
+        "gh_issue_edit_title": tracker.set_title,
+        "gh_issue_edit_state": tracker.set_state,
+        "gh_issue_create": tracker.create,
+        "gh_issue_add_sub_issue_by_number": tracker.link_child,
     }
-    writes["gh_issue_create"] = mocker.patch(
-        "security.issues.sync.gh_issue_create", side_effect=lambda *_: next(numbers)
-    )
-    writes["gh_issue_add_sub_issue_by_number"] = mocker.patch(
-        "security.issues.sync.gh_issue_add_sub_issue_by_number",
-        side_effect=lambda _repo, _parent, child: linked.add(child) or True,
-    )
-    mocker.patch("security.issues.sync.gh_issue_get_sub_issue_numbers", side_effect=lambda *_: linked.copy())
-    return writes
 
 
 @pytest.fixture()

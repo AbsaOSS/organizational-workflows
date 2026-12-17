@@ -16,16 +16,19 @@
 
 """Pure Adaptive Card rendering for Microsoft Teams security notifications."""
 
+from collections.abc import Callable
 from typing import Any
 
 from security.constants import (
-    GITHUB_BASE_URL,
     SEVERITY_EMOJI,
     TEAMS_ISSUE_CAP_PER_STATE,
 )
 from security.issues.models import SEVERITY_ORDER, IssueChange
 from security.notifications.links import NotificationLinks
 
+
+# Returns the link of an issue, or an empty string when the repo or the issue number is missing.
+IssueUrl = Callable[[str, int], str]
 
 # Highest first, matching how humans triage.
 _SEVERITY_DISPLAY_ORDER = sorted(SEVERITY_ORDER, key=lambda severity: SEVERITY_ORDER[severity], reverse=True)
@@ -52,20 +55,13 @@ def _text_block(text: str, **overrides: object) -> dict[str, Any]:
     return block
 
 
-def _issue_url(repo: str, issue_number: int) -> str:
-    """Return the GitHub URL for an issue, or an empty string when it has no number yet."""
-    if not repo or not issue_number:
-        return ""
-    return f"{GITHUB_BASE_URL}/{repo}/issues/{issue_number}"
-
-
-def _issue_row(item: IssueChange) -> str:
+def _issue_row(item: IssueChange, issue_url: IssueUrl) -> str:
     """Render a single issue as one plain line (no list bullet).
 
     Issues created during a dry run have no number yet, so they are marked as pending
     rather than rendered as a broken link.
     """
-    url = _issue_url(item.repo, item.issue_number)
+    url = issue_url(item.repo, item.issue_number)
     reference = f"[#{item.issue_number}]({url})" if url else "(pending)"
     descriptor = (item.rule_id or "").strip()
     row = f"{_severity_emoji(item.severity)} **{item.severity.capitalize()}:** {reference}"
@@ -105,7 +101,7 @@ def _stat_column(label: str, value: int, rows: list[str] | None = None, hidden: 
     }
 
 
-def _run_summary(issue_changes: list[IssueChange], *, cap: int) -> list[dict[str, Any]]:
+def _run_summary(issue_changes: list[IssueChange], *, cap: int, issue_url: IssueUrl) -> list[dict[str, Any]]:
     """Build the "Vulnerabilities this run" heading plus one column per state.
 
     Each column shows that state's count, then -- space permitting -- its own bullet list of
@@ -127,7 +123,7 @@ def _run_summary(issue_changes: list[IssueChange], *, cap: int) -> list[dict[str
     for state, label in _STATE_SECTIONS:
         items = by_state[state]
         visible = items[: max(cap, 0)]
-        rows = [_issue_row(item) for item in visible]
+        rows = [_issue_row(item, issue_url) for item in visible]
         hidden = len(items) - len(visible)
         columns.append(_stat_column(label, counts[state], rows, hidden))
 
@@ -199,7 +195,7 @@ def _actions(links: NotificationLinks) -> list[dict[str, Any]]:
     """
     candidates = (
         ("View workflow run", links.run_url),
-        ("Repository issues", links.repo_url),
+        ("Repository issues", links.open_items_url),
         ("AquaSec console", links.aqua_url),
     )
     buttons = [{"type": "Action.OpenUrl", "title": title, "url": url} for title, url in candidates if url]
@@ -216,6 +212,7 @@ def build_security_card(
     posture: dict[str, int],
     min_severity: str,
     issue_cap: int = TEAMS_ISSUE_CAP_PER_STATE,
+    issue_url: IssueUrl,
 ) -> dict[str, Any]:
     """Render a completed sync run as a Teams Adaptive Card.
 
@@ -226,12 +223,13 @@ def build_security_card(
         min_severity: Configured issue-creation threshold, used to scope the footer.
         issue_cap: Maximum number of issues listed individually per state (Opened/Reopened/
             Solved), applied independently to each.
+        issue_url: Returns the link of an issue, or an empty string when the repo or the issue number is missing.
 
     Returns:
         The Adaptive Card object, ready to be wrapped in a Teams message payload.
     """
     body: list[dict[str, Any]] = [_header(links.repo)]
-    body += _run_summary(issue_changes, cap=issue_cap)
+    body += _run_summary(issue_changes, cap=issue_cap, issue_url=issue_url)
     body += _posture_section(posture, min_severity)
     body += _actions(links)
 

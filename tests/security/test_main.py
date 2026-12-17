@@ -20,8 +20,8 @@ import pytest
 from pytest_mock import MockerFixture
 
 from security.main import main, parse_args
-from security.services.label_creator import LabelCreator
 from security.services.notification_sender import NotificationSender
+from security.trackers.github import GitHubTracker
 
 
 REPO = "my-org/my-repo"
@@ -62,7 +62,7 @@ def _mock_pipeline_stages(mocker: MockerFixture):
 
 def _mock_pipeline(mocker: MockerFixture):
     """Mock external dependencies in the pipeline, including the label ensure step."""
-    mocker.patch.object(LabelCreator, "ensure_labels", return_value=[])
+    mocker.patch.object(GitHubTracker, "ensure_ready", return_value=[])
     return _mock_pipeline_stages(mocker)
 
 
@@ -120,7 +120,7 @@ def test_env_repo_fallback(mocker, monkeypatch):
 
 def test_labels_that_could_not_be_created_return_1(mocker):
     """A label that cannot be created is a permissions problem: fail fast, before authenticating."""
-    mocker.patch.object(LabelCreator, "ensure_labels", return_value=["epic"])
+    mocker.patch.object(GitHubTracker, "ensure_ready", return_value=["epic"])
     mocks = _mock_pipeline_stages(mocker)
 
     assert main(["--repo", REPO]) == 1
@@ -128,21 +128,21 @@ def test_labels_that_could_not_be_created_return_1(mocker):
 
 
 def test_labels_all_ensured_lets_the_run_continue(mocker):
-    ensure = mocker.patch.object(LabelCreator, "ensure_labels", return_value=[])
+    ensure = mocker.patch.object(GitHubTracker, "ensure_ready", return_value=[])
     mocks = _mock_pipeline_stages(mocker)
 
     assert main(["--repo", REPO]) == 0
-    ensure.assert_called_once_with(dry_run=False)
+    ensure.assert_called_once_with(REPO, dry_run=False)
     mocks["auth"].assert_called_once()
 
 
-def test_dry_run_is_forwarded_to_the_label_creator(mocker):
-    ensure = mocker.patch.object(LabelCreator, "ensure_labels", return_value=[])
+def test_dry_run_is_forwarded_to_the_tracker_ready_check(mocker):
+    ensure = mocker.patch.object(GitHubTracker, "ensure_ready", return_value=[])
     _mock_pipeline_stages(mocker)
 
     main(["--repo", REPO, "--dry-run"])
 
-    ensure.assert_called_once_with(dry_run=True)
+    ensure.assert_called_once_with(REPO, dry_run=True)
 
 
 # main - pipeline success
@@ -219,7 +219,9 @@ def test_scan_output_skipped_when_not_provided(mocker):
 
 def test_pipeline_call_order(mocker):
     call_order: list[str] = []
-    mocker.patch.object(LabelCreator, "ensure_labels", side_effect=lambda **_: (call_order.append("ensure"), [])[-1])
+    mocker.patch.object(
+        GitHubTracker, "ensure_ready", side_effect=lambda *_args, **_kwargs: (call_order.append("ensure"), [])[-1]
+    )
     mock_auth = mocker.patch("security.main.AquaSecAuthenticator")
     mock_auth.return_value.authenticate.side_effect = lambda: (call_order.append("auth"), "token")[-1]
     mock_repository_fetcher = mocker.patch("security.main.RepositoryFetcher")
@@ -264,3 +266,25 @@ def test_verbose_via_runner_debug(mocker, monkeypatch):
     monkeypatch.setenv("RUNNER_DEBUG", "1")
     _mock_pipeline(mocker)
     assert main(["--repo", REPO]) == 0
+
+
+# main - tracker wiring
+
+
+def test_main_builds_one_github_tracker_from_config_and_shares_it(mocker, monkeypatch):
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.example.com")
+    tracker_class = mocker.patch("security.main.GitHubTracker")
+    tracker = tracker_class.return_value
+    tracker.ensure_ready.return_value = []
+    _mock_pipeline_stages(mocker)
+    syncer_class = mocker.patch("security.main.IssueSyncer")
+    notifier_class = mocker.patch("security.main.NotificationSender")
+    notifier_class.return_value.notify.return_value = True
+
+    assert main(["--repo", REPO, "--project-number", "42", "--project-org", "other-org"]) == 0
+
+    tracker_class.assert_called_once_with(
+        project_number=42, project_org="other-org", server_url="https://github.example.com"
+    )
+    assert syncer_class.call_args.args[1] is tracker
+    assert notifier_class.call_args.args[1] is tracker

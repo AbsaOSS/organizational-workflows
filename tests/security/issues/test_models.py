@@ -17,6 +17,7 @@
 """Unit tests for ``security.issues.models``."""
 
 import pytest
+from pytest_mock import MockType
 
 from security.issues.models import (
     AlertContext,
@@ -85,9 +86,9 @@ def test_alert_context_creation() -> None:
     assert ctx.severity == "high"
 
 
-def test_sync_context_creation() -> None:
+def test_sync_context_creation(tracker: MockType) -> None:
     sc = SyncContext(
-        issues={}, issue_index=IssueIndex({}, {}), dry_run=True,
+        tracker=tracker, issues={}, issue_index=IssueIndex({}, {}), dry_run=True,
         issue_changes=[], severity_priority_map={}, priority_sync=None,
     )
     assert sc.dry_run is True

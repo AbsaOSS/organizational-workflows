@@ -37,7 +37,7 @@ REPO = "org/repo"
 def links() -> NotificationLinks:
     return NotificationLinks(
         repo=REPO,
-        repo_url=f"https://github.com/{REPO}/issues",
+        open_items_url=f"https://github.com/{REPO}/issues",
         run_url=f"https://github.com/{REPO}/actions/runs/99",
     )
 
@@ -73,12 +73,18 @@ def _column_overflow(column: dict[str, Any]) -> str | None:
     return None
 
 
+def _issue_url(repo: str, number: int) -> str:
+    """Stand-in for the tracker's issue link, empty for an issue without a number yet."""
+    return f"https://github.com/{repo}/issues/{number}" if number else ""
+
+
 def _build(links: NotificationLinks, **overrides: Any) -> dict[str, Any]:
     params: dict[str, Any] = {
         "links": links,
         "issue_changes": [],
         "posture": {},
         "min_severity": "low",
+        "issue_url": _issue_url,
     }
     params.update(overrides)
     return build_security_card(**params)
@@ -89,7 +95,7 @@ def _build(links: NotificationLinks, **overrides: Any) -> dict[str, Any]:
 
 def test_issue_row_links_and_marks_severity(links: NotificationLinks) -> None:
     """A numbered issue renders an emoji, bold severity, markdown link and rule id."""
-    row = _issue_row(_issue(101, severity="critical", rule_id="Secrets"))
+    row = _issue_row(_issue(101, severity="critical", rule_id="Secrets"), _issue_url)
     assert "🔴" in row
     assert "**Critical:**" in row
     assert f"[#101](https://github.com/{REPO}/issues/101)" in row
@@ -98,14 +104,14 @@ def test_issue_row_links_and_marks_severity(links: NotificationLinks) -> None:
 
 def test_issue_row_pending_when_no_number() -> None:
     """Dry-run issues have no number yet, so they render as pending instead of a broken link."""
-    row = _issue_row(_issue(0))
+    row = _issue_row(_issue(0), _issue_url)
     assert "(pending)" in row
     assert "](" not in row
 
 
 def test_issue_row_omits_empty_rule_id() -> None:
     """A blank rule id leaves no dangling separator or empty parentheses."""
-    row = _issue_row(_issue(7, rule_id=""))
+    row = _issue_row(_issue(7, rule_id=""), _issue_url)
     assert "()" not in row
     assert not row.endswith("(")
 
@@ -268,7 +274,7 @@ def test_card_actions_link_run_repo_and_console(links: NotificationLinks) -> Non
 
 def test_card_omits_run_button_outside_actions() -> None:
     """Running locally has no run URL, so that button is dropped rather than rendered broken."""
-    local = NotificationLinks(repo=REPO, repo_url=f"https://github.com/{REPO}/issues", run_url="")
+    local = NotificationLinks(repo=REPO, open_items_url=f"https://github.com/{REPO}/issues", run_url="")
     action_set = _action_set(_build(local))
     assert action_set is not None
     assert "View workflow run" not in [button["title"] for button in action_set["actions"]]
@@ -276,7 +282,7 @@ def test_card_omits_run_button_outside_actions() -> None:
 
 def test_card_omits_action_set_when_no_links_available() -> None:
     """No buttons means no empty action row either."""
-    empty = NotificationLinks(repo=REPO, repo_url="", run_url="", aqua_url="")
+    empty = NotificationLinks(repo=REPO, open_items_url="", run_url="", aqua_url="")
     assert _action_set(_build(empty)) is None
 
 

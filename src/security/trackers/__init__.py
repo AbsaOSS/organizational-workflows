@@ -14,4 +14,4 @@
 # limitations under the License.
 #
 
-"""Trackers - the seam between the security sync and the work-item system it writes to."""
+"""Trackers - the seam between the security sync and the system that stores its Parent and Child Issues."""

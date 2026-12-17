@@ -1010,13 +1010,13 @@ def _flush_parent_body_updates(
     dry_run: bool,
     stats: SyncStats,
 ) -> None:
-    """Write deferred parent-issue body updates to GitHub.
+    """Write deferred parent-issue body updates to the tracker.
 
     Args:
-        tracker: Work-item tracker that receives the body writes.
+        tracker: Tracker that receives the body writes.
         parent_original_bodies: Pre-sync body snapshots, keyed by parent issue number.
         issues: All repository issues, used to look up each parent by number.
-        dry_run: If True, log the intended updates without calling GitHub.
+        dry_run: If True, log the intended updates without writing to the tracker.
         stats: Counters updated for each parent body written.
     """
     for num, (repo, original_body) in parent_original_bodies.items():

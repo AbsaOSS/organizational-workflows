@@ -27,7 +27,7 @@ from security.issues.models import SEVERITY_ORDER, IssueChange
 from security.notifications.links import NotificationLinks
 
 
-# Returns the link of an issue, or an empty string for one that has no number yet.
+# Returns the link of an issue, or an empty string when the repo or the issue number is missing.
 IssueUrl = Callable[[str, int], str]
 
 # Highest first, matching how humans triage.
@@ -195,7 +195,7 @@ def _actions(links: NotificationLinks) -> list[dict[str, Any]]:
     """
     candidates = (
         ("View workflow run", links.run_url),
-        ("Repository issues", links.repo_url),
+        ("Repository issues", links.open_items_url),
         ("AquaSec console", links.aqua_url),
     )
     buttons = [{"type": "Action.OpenUrl", "title": title, "url": url} for title, url in candidates if url]
@@ -223,7 +223,7 @@ def build_security_card(
         min_severity: Configured issue-creation threshold, used to scope the footer.
         issue_cap: Maximum number of issues listed individually per state (Opened/Reopened/
             Solved), applied independently to each.
-        issue_url: Returns the link of an issue, or an empty string for one without a number yet.
+        issue_url: Returns the link of an issue, or an empty string when the repo or the issue number is missing.
 
     Returns:
         The Adaptive Card object, ready to be wrapped in a Teams message payload.

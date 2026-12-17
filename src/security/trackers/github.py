@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 
 class GitHubTracker:
-    """Stores Rules as parent Issues and Findings as Sub-issues of them, on GitHub."""
+    """Stores Rules as parent issues and Findings as their sub-issues, in the scanned repository's GitHub Issues."""
 
     display_name = "GitHub issues"
 

@@ -14,7 +14,7 @@
 # limitations under the License.
 #
 
-"""Issue synchronization service to sync parsed alerts to GitHub Issues."""
+"""Issue synchronization service to sync parsed alerts to the security issues in a tracker."""
 
 import logging
 
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 class IssueSyncer:
-    """Synchronizes parsed alerts to the work items of a tracker."""
+    """Synchronizes parsed alerts to the security issues in a tracker."""
 
     def __init__(self, config: SecurityConfig, tracker: Tracker) -> None:
         self.config = config

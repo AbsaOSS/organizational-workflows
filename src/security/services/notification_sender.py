@@ -99,7 +99,7 @@ class NotificationSender:
             repo=self.config.repo,
             server_url=self.config.github_server_url,
             run_id=self.config.github_run_id,
-            repo_url=self.tracker.open_items_url(self.config.repo),
+            open_items_url=self.tracker.open_items_url(self.config.repo),
         )
         payload = build_message_payload(self._build_card(result, links))
 
@@ -144,7 +144,7 @@ class NotificationSender:
         """Post a prebuilt payload to the Teams webhook.
 
         A failed notification never aborts the run: the issue sync has already been written
-        to GitHub by this point, so the failure is reported and reported only.
+        to the tracker by this point, so the failure is reported and reported only.
 
         Args:
             payload: The Teams message payload to send.

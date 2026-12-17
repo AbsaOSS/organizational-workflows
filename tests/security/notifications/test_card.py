@@ -37,7 +37,7 @@ REPO = "org/repo"
 def links() -> NotificationLinks:
     return NotificationLinks(
         repo=REPO,
-        repo_url=f"https://github.com/{REPO}/issues",
+        open_items_url=f"https://github.com/{REPO}/issues",
         run_url=f"https://github.com/{REPO}/actions/runs/99",
     )
 
@@ -274,7 +274,7 @@ def test_card_actions_link_run_repo_and_console(links: NotificationLinks) -> Non
 
 def test_card_omits_run_button_outside_actions() -> None:
     """Running locally has no run URL, so that button is dropped rather than rendered broken."""
-    local = NotificationLinks(repo=REPO, repo_url=f"https://github.com/{REPO}/issues", run_url="")
+    local = NotificationLinks(repo=REPO, open_items_url=f"https://github.com/{REPO}/issues", run_url="")
     action_set = _action_set(_build(local))
     assert action_set is not None
     assert "View workflow run" not in [button["title"] for button in action_set["actions"]]
@@ -282,7 +282,7 @@ def test_card_omits_run_button_outside_actions() -> None:
 
 def test_card_omits_action_set_when_no_links_available() -> None:
     """No buttons means no empty action row either."""
-    empty = NotificationLinks(repo=REPO, repo_url="", run_url="", aqua_url="")
+    empty = NotificationLinks(repo=REPO, open_items_url="", run_url="", aqua_url="")
     assert _action_set(_build(empty)) is None
 
 

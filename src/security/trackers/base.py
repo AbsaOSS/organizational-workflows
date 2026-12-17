@@ -16,9 +16,17 @@
 
 """The tracker contract the security sync talks to.
 
-A tracker stores one Rule as a parent work item and each Finding as a child work item, and
-records the bookkeeping that Matching and the lifecycle rules need. Writes are only called in a
-real run: dry-run branches stay in the sync, so a tracker never receives a write in dry-run.
+A tracker is the system that stores the Parent and Child Issues of a scanned repository: one
+Parent Issue per Rule and one Child Issue per Finding, plus the bookkeeping that Matching and the
+lifecycle rules need. Today that is the repository's GitHub Issues (``GitHubTracker``).
+
+Every method takes ``repo``, the scanned repository (``owner/name``); the tracker decides where
+that repository's issues live. Issues are addressed by their item number: the integer the tracker
+assigns on creation (on GitHub, the issue number). It is not a Finding's fingerprint or result
+hash. In dry-run, an issue that would be created has item number 0.
+
+Writes are only called in a real run: dry-run branches stay in the sync, so a tracker never
+receives a write in dry-run.
 """
 
 from typing import Literal, Protocol
@@ -42,7 +50,7 @@ class PrioritySink(Protocol):
 
 
 class Tracker(Protocol):
-    """Work-item operations the security sync needs. Item numbers are integer ids."""
+    """Operations on a tracker's issues that the security sync needs, addressed by item number."""
 
     display_name: str
 
@@ -50,10 +58,10 @@ class Tracker(Protocol):
         """Prepare the repository's tracker for a run and return the problems that stop it."""
 
     def list_managed(self, repo: str) -> dict[int, Issue]:
-        """Return every managed item, open and closed. Raises RuntimeError when the listing fails."""
+        """Return every managed issue, open and closed, keyed by item number. Raises RuntimeError on failure."""
 
     def create(self, repo: str, title: str, body: str, labels: list[str], *, kind: ItemKind) -> int | None:
-        """Create an item and return its id, or None on failure."""
+        """Create an issue and return its item number, or None on failure."""
 
     def set_state(self, repo: str, number: int, state: State) -> bool:
         """Set an item open or closed."""
@@ -65,7 +73,7 @@ class Tracker(Protocol):
         """Replace an item's body."""
 
     def get_children(self, repo: str, parent: int) -> set[int]:
-        """Return the ids of the children linked to *parent*."""
+        """Return the item numbers of the children linked to *parent*."""
 
     def link_child(self, repo: str, parent: int, child: int) -> bool:
         """Link *child* to *parent*."""
@@ -82,7 +90,7 @@ class Tracker(Protocol):
         """Return a priority sink, or None when priorities are not configured."""
 
     def issue_url(self, repo: str, number: int) -> str:
-        """Return the web link of an item, or an empty string when it has no number yet."""
+        """Return an issue's web link for the notification card, or "" when the repo or item number is missing."""
 
     def open_items_url(self, repo: str) -> str:
-        """Return the web link to the repository's open managed items."""
+        """Return the link to the repository's open managed issues, a button on the notification card."""

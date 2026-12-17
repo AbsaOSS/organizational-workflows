@@ -27,7 +27,7 @@ REPO_URL = "https://github.com/org/repo/issues?q=is%3Aissue"
 
 
 def _build(**overrides: str) -> NotificationLinks:
-    params = {"repo": REPO, "server_url": SERVER, "run_id": "12345", "repo_url": REPO_URL}
+    params = {"repo": REPO, "server_url": SERVER, "run_id": "12345", "open_items_url": REPO_URL}
     params.update(overrides)
     return NotificationLinks.build(**params)
 
@@ -40,7 +40,7 @@ def test_build_creates_run_and_repo_links() -> None:
 
     assert REPO == links.repo
     assert f"{SERVER}/{REPO}/actions/runs/12345" == links.run_url
-    assert REPO_URL == links.repo_url
+    assert REPO_URL == links.open_items_url
     assert AQUA_PLATFORM_URL == links.aqua_url
 
 
@@ -60,7 +60,7 @@ def test_build_honours_enterprise_server_url() -> None:
 
 
 def test_build_without_repo_yields_no_links() -> None:
-    links = _build(repo="", repo_url="")
+    links = _build(repo="", open_items_url="")
 
     assert "" == links.run_url
-    assert "" == links.repo_url
+    assert "" == links.open_items_url

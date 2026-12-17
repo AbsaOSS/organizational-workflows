@@ -87,8 +87,12 @@ A run that logs every intended action and writes nothing to GitHub. Log lines us
 A single Teams Adaptive Card per run, sent only when at least one Child Issue was opened, reopened, or closed. It also reports the repository's open Child Issues per Severity.
 
 **Tracker**:
-The work-item system that holds Parent and Child Issues, reached only through the `Tracker` protocol (see Tracker seam). GitHub is the only implementation today (`GitHubTracker`).
+The system that stores the Parent and Child Issues of one scanned repository, reached only through the `Tracker` protocol (see Tracker seam). Today the only implementation is the scanned repository's GitHub Issues (`GitHubTracker`).
 _Avoid_: backend, provider
+
+**Item Number**:
+The integer a Tracker assigns to a Parent or Child Issue when it creates it; on GitHub, the issue number. Held in `Issue.number`; `0` means not created yet (Dry-run). Not the Finding Identity, AquaSec Fingerprint or Result Hash.
+_Avoid_: id, issue id
 
 **Caller workflow / Reusable workflow**:
 The Caller workflow lives in a consumer repository and invokes the Reusable workflow `.github/workflows/aquasec-scan.yml` in this repository via `workflow_call`.
@@ -121,13 +125,15 @@ The Caller workflow lives in a consumer repository and invokes the Reusable work
 
 - Sync (`issues/sync.py`, `services/issue_syncer.py`) and Notification (`services/notification_sender.py`, `notifications/`) reach the tracker only through the `Tracker` protocol in `trackers/base.py`. Never import `core/github/` or call `gh` from them.
 - `GitHubTracker` (`trackers/github.py`) is the only implementation and the only module under `security/` that imports `core/github/`. `main.py` builds it and passes it to `IssueSyncer` and `NotificationSender`.
+- Every Tracker method takes `repo`, the scanned repository (`owner/name`); the Tracker decides where its issues live.
 - `ensure_ready(repo, dry_run=)` replaces the former label creation step. It creates missing required labels and returns the names still missing. In dry-run it only logs and returns `[]`.
-- `list_managed` returns open and closed items keyed by integer id. Protocol contract: it raises `RuntimeError` when listing fails.
-- Item ids are `int`. `create` takes `kind="parent" | "child"`; GitHub ignores it.
+- `list_managed` returns open and closed issues keyed by Item Number. Protocol contract: it raises `RuntimeError` when listing fails.
+- Item Numbers are `int`. `create` returns one, and takes `kind="parent" | "child"`; GitHub ignores it.
 - Tracker write methods are called only in real runs. Dry-run branches stay in the sync.
 - `comparable_title` / `comparable_body` normalize values before comparison. GitHub returns them unchanged; a future tracker may need normalization.
 - `make_priority_sink` returns `None` when priorities are not configured; the sync then skips priority updates.
-- `Issue.number == 0` is the dry-run placeholder for a not-yet-created item. `issue_url` returns `""` for it and the card shows it as "(pending)".
+- `Issue.number == 0` is the dry-run placeholder for a not-yet-created issue. `issue_url` returns `""` for it (and when `repo` is empty); the card shows it as "(pending)".
+- The card's "Repository issues" button uses `NotificationLinks.open_items_url`, taken from `tracker.open_items_url`. The workflow run link always points at GitHub Actions, whatever the Tracker.
 
 ## Lifecycle rules
 
